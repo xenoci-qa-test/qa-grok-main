@@ -1,1 +1,75 @@
-(파일 전체 내용)
+name: iOS build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      runs_on:
+        description: 'runs-on as JSON, e.g. "xenoci-macos" or ["self-hosted","macos","arm64","xenoci-macos"]'
+        required: false
+        default: '"xenoci-macos-latest"'
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ${{ fromJSON(inputs.runs_on || '"xenoci-macos-latest"') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Runner info
+        run: |
+          echo "runner.name=${{ runner.name }} os=${{ runner.os }} arch=${{ runner.arch }}"
+          date -u +%Y-%m-%dT%H:%M:%SZ
+          sw_vers
+          xcodebuild -version
+
+      - name: Cache SwiftPM and DerivedData
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            DerivedData
+          key: qa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}
+          restore-keys: |
+            qa-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache result
+        run: echo "cache-hit=${{ steps.cache.outputs.cache-hit }}"
+
+      - name: macOS swift test
+        run: |
+          start=$(date +%s)
+          swift test
+          echo "swift test seconds: $(( $(date +%s) - start ))"
+
+      - name: Pick iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          for rt in sorted(d, reverse=True):
+              if "iOS" not in rt: continue
+              for dev in d[rt]:
+                  if dev["name"].startswith("iPhone"):
+                      print(dev["udid"]); sys.exit(0)
+          sys.exit(1)')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl list devices available | grep "$UDID"
+
+      - name: iOS simulator test
+        run: |
+          start=$(date +%s)
+          set -o pipefail
+          xcodebuild test \
+            -scheme QACore \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+          echo "ios test seconds: $(( $(date +%s) - start ))"
