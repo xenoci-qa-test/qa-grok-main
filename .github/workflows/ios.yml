@@ -43,6 +43,8 @@ jobs:
         run: echo "cache-hit=${{ steps.cache.outputs.cache-hit }}"
 
       - name: macOS swift test
+        id: swift_test
+        continue-on-error: true
         run: |
           start=$(date +%s)
           swift test
@@ -67,9 +69,28 @@ jobs:
         run: |
           start=$(date +%s)
           set -o pipefail
+          rm -rf TestResults.xcresult
           xcodebuild test \
             -scheme QACore \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath DerivedData \
+            -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO
           echo "ios test seconds: $(( $(date +%s) - start ))"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.run_id }}
+          path: |
+            TestResults.xcresult
+            DerivedData/Logs/Test
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Fail if tests failed
+        if: always() && (steps.swift_test.outcome == 'failure' || steps.swift_test.outcome == 'cancelled')
+        run: |
+          echo "macOS swift test outcome: ${{ steps.swift_test.outcome }}"
+          exit 1

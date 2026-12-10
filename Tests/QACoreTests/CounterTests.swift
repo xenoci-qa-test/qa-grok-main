@@ -6,7 +6,7 @@ final class CounterTests: XCTestCase {
         var c = Counter()
         c.increment()
         c.increment()
-        XCTAssertEqual(c.value, 2)
+        XCTAssertEqual(c.value, 3, "QA: intentional failure for scenario A")
     }
 
     func testDecrementStopsAtMinimum() {
