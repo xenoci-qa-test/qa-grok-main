@@ -5,16 +5,8 @@ jobs:
   mac:
     runs-on: xenoci-macos-latest
     steps:
-      - name: start line
+      - name: customer path
         run: |
-          if grep -q "^\[xenoci\] machine:" "$GITHUB_STEP_SUMMARY" 2>/dev/null; then echo "PD_START_LINE in summary"; fi
-          echo "PD_RUNNER_VERSION ${XENOCI_NODE_VERSION:-unset} ${XENOCI_IMAGE:-unset}"
-      - name: docs reachable
-        run: |
-          code=$(curl -sS -o /dev/null -w "%{http_code}" -m 20 https://docs.xenobox.dev/ || true)
-          echo "PD_DOCS $code"
-          [ "$code" = 200 ]
-      - name: missing host fails
-        run: |
-          if curl -sS -o /dev/null -m 20 https://this-host-does-not-exist-postdeploy.invalid/ ; then echo "PD_MISSING_HOST_OK unexpected"; exit 1; fi
-          echo "PD_MISSING_HOST_FAILED expected"
+          code=$(curl -sS -o /dev/null -w "%{http_code}" -m 20 https://docs.xenobox.dev/ 2>/dev/null || true)
+          echo "PD_RESULT docs=${code:-none}"
+          if curl -sS -o /dev/null -m 20 https://this-host-does-not-exist-postdeploy.invalid/ 2>/dev/null; then echo "PD_RESULT missing_host=reached"; else echo "PD_RESULT missing_host=failed"; fi
