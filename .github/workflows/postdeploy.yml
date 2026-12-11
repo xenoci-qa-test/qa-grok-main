@@ -5,8 +5,15 @@ jobs:
   mac:
     runs-on: xenoci-macos-latest
     steps:
+      - name: user step
+        run: echo "USER_STEP_MARKER"
       - name: customer path
         run: |
           code=$(curl -sS -o /dev/null -w "%{http_code}" -m 20 https://docs.xenobox.dev/ 2>/dev/null || true)
           echo "PD_RESULT docs=${code:-none}"
           if curl -sS -o /dev/null -m 20 https://this-host-does-not-exist-postdeploy.invalid/ 2>/dev/null; then echo "PD_RESULT missing_host=reached"; else echo "PD_RESULT missing_host=failed"; fi
+      - name: compiler warning
+        run: |
+          mkdir -p probe && printf 'let unused = 1\n' > probe/PdWarn.swift
+          cd probe && swiftc -typecheck PdWarn.swift 2>&1 | tee warn.txt || true
+          echo "PD_RESULT warn_lines=$(grep -c 'warning:' warn.txt)"
