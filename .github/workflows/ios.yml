@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
     runs-on: ${{ fromJSON(inputs.runs_on || '"xenoci-macos-latest"') }}
@@ -28,9 +32,9 @@ jobs:
           sw_vers
           xcodebuild -version
 
-      - name: Cache SwiftPM and DerivedData
+      - name: Restore SwiftPM and DerivedData
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             .build
@@ -43,6 +47,8 @@ jobs:
         run: echo "cache-hit=${{ steps.cache.outputs.cache-hit }}"
 
       - name: macOS swift test
+        id: swift_test
+        continue-on-error: true
         run: |
           start=$(date +%s)
           swift test
@@ -67,9 +73,37 @@ jobs:
         run: |
           start=$(date +%s)
           set -o pipefail
+          rm -rf TestResults.xcresult
           xcodebuild test \
             -scheme QACore \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath DerivedData \
+            -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO
           echo "ios test seconds: $(( $(date +%s) - start ))"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.run_id }}
+          path: |
+            TestResults.xcresult
+            DerivedData/Logs/Test
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Save SwiftPM and DerivedData
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .build
+            DerivedData
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Fail if tests failed
+        if: always() && (steps.swift_test.outcome == 'failure' || steps.swift_test.outcome == 'cancelled')
+        run: |
+          echo "macOS swift test outcome: ${{ steps.swift_test.outcome }}"
+          exit 1
