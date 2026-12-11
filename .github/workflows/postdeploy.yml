@@ -14,6 +14,11 @@ jobs:
           if curl -sS -o /dev/null -m 20 https://this-host-does-not-exist-postdeploy.invalid/ 2>/dev/null; then echo "PD_RESULT missing_host=reached"; else echo "PD_RESULT missing_host=failed"; fi
       - name: compiler warning
         run: |
-          mkdir -p probe && printf 'let unused = 1\n' > probe/PdWarn.swift
+          mkdir -p probe
+          cat > probe/PdWarn.swift <<'SWIFT'
+          func f() {
+            let unused = 1
+          }
+          SWIFT
           cd probe && swiftc -typecheck PdWarn.swift 2>&1 | tee warn.txt || true
           echo "PD_RESULT warn_lines=$(grep -c 'warning:' warn.txt)"
