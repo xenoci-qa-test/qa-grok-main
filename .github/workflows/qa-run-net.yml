@@ -1,0 +1,14 @@
+name: qa-run-net
+on: workflow_dispatch
+jobs:
+  net:
+    runs-on: xenobox
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          t(){ s=$(date +%s.%N); curl -sS -L -o /dev/null -w "%{size_download} %{speed_download}" "$1"; e=$(date +%s.%N); echo " url=$1"; }
+          echo "QA_NET gh_release $(t https://github.com/cli/cli/releases/download/v2.63.2/gh_2.63.2_macOS_arm64.zip)"
+          echo "QA_NET cloudflare100MB $(t https://speed.cloudflare.com/__down?bytes=100000000)"
+          echo "QA_NET pkg_blob $(t https://pkg-containers.githubusercontent.com/ 2>/dev/null || true)"
+          env | grep -i -E '^(https?_proxy|no_proxy|ACTIONS_RESULTS_URL)=' | sed -E 's/(results-receiver[^/]*).*/\1/' | sed 's/^/QA_NET env /'
