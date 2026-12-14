@@ -12,7 +12,7 @@ jobs:
           echo "QA host=$(hostname) runner=$RUNNER_NAME at=$(date -u +%FT%TZ)"
           echo "QA df $(df -h / | tail -1)"
           if [ -d qa-run/pkg/.build ]; then echo "QA_STICKY_BUILD_PRESENT"; else echo "QA_STICKY_BUILD_ABSENT"; fi
-          ls -d ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null | head -3 | sed 's/^/QA DD /'
+          ls -d ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null | head -3 | sed 's/^/QA DD /' || true
           if [ -f ~/.qa-run-marker ]; then echo "QA_HOME_MARKER $(cat ~/.qa-run-marker)"; else echo "QA_HOME_MARKER none"; fi
           echo "run=${{ github.run_id }} job=${{ github.job }} host=$(hostname)" > ~/.qa-run-marker
       - name: build
