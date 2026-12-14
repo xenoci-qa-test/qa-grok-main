@@ -1,0 +1,81 @@
+name: qa-gate4
+on: workflow_dispatch
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: wikipedia-spm
+            repo: wikimedia/wikipedia-ios
+            ref: main
+          - app: icecubes-spm
+            repo: Dimillian/IceCubesApp
+            ref: main
+          - app: mattermost-pods
+            repo: mattermost/mattermost-mobile
+            ref: main
+    runs-on: xenobox
+    timeout-minutes: 75
+    steps:
+      - shell: bash
+        run: |
+          echo "QA_G4 start app=${{ matrix.app }} runner=$RUNNER_NAME host=$(hostname) at=$(date -u +%FT%TZ)"
+          sw_vers | tr '\n' ' ' | sed 's/^/QA_G4 os /'; echo
+          xcodebuild -version | tr '\n' ' ' | sed 's/^/QA_G4 xcode /'; echo
+          sysctl -n hw.ncpu hw.memsize | tr '\n' ' ' | sed 's/^/QA_G4 hw /'; echo
+          df -g / | tail -1 | sed 's/^/QA_G4 df_start /'
+          ( while true; do echo "QA_G4 sample at=$(date -u +%T) df_free_gb=$(df -g / | tail -1 | awk '{print $4}') mem_free_pages=$(vm_stat | awk '/Pages free/{gsub(/\./,"",$3);print $3}') swap=$(sysctl -n vm.swapusage | awk '{print $6}') load=$(sysctl -n vm.loadavg | awk '{print $2}')"; sleep 60; done ) &
+          echo $! > "$RUNNER_TEMP/sampler.pid"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: app
+          submodules: recursive
+      - name: deps
+        shell: bash
+        working-directory: app
+        run: |
+          s=$(date +%s)
+          case "${{ matrix.app }}" in
+            mattermost-pods)
+              node --version; npm --version
+              npm ci --no-audit --no-fund > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -40 "$RUNNER_TEMP/deps.log"; exit 1; }
+              cd ios
+              (bundle install > "$RUNNER_TEMP/bundle.log" 2>&1 && bundle exec pod install) > "$RUNNER_TEMP/pod.log" 2>&1 || pod install > "$RUNNER_TEMP/pod.log" 2>&1 || { tail -40 "$RUNNER_TEMP/pod.log"; exit 1; }
+              tail -3 "$RUNNER_TEMP/pod.log"
+              ;;
+            *) echo "spm deps resolved by xcodebuild" ;;
+          esac
+          echo "QA_G4 deps_secs=$(( $(date +%s) - s ))"
+      - name: build
+        shell: bash
+        working-directory: app
+        run: |
+          s=$(date +%s)
+          sim="generic/platform=iOS Simulator"
+          set -o pipefail
+          case "${{ matrix.app }}" in
+            wikipedia-spm) xcodebuild -project Wikipedia.xcodeproj -scheme Wikipedia -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 ;;
+            icecubes-spm) xcodebuild -project IceCubesApp.xcodeproj -scheme IceCubesApp -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO -skipMacroValidation -skipPackagePluginValidation build > "$RUNNER_TEMP/build.log" 2>&1 ;;
+            mattermost-pods) cd ios && xcodebuild -workspace Mattermost.xcworkspace -scheme Mattermost -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 ;;
+          esac
+          rc=$?
+          echo "QA_G4 build_rc=$rc build_secs=$(( $(date +%s) - s ))"
+          grep -E "error:|\*\* BUILD" "$RUNNER_TEMP/build.log" | tail -8 | sed 's/^/QA_G4 why /'
+          exit $rc
+      - name: end
+        if: always()
+        shell: bash
+        run: |
+          kill "$(cat "$RUNNER_TEMP/sampler.pid")" 2>/dev/null || true
+          df -g / | tail -1 | sed 's/^/QA_G4 df_end /'
+          echo "QA_G4 end app=${{ matrix.app }} at=$(date -u +%FT%TZ)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.app }}
+          path: |
+            ${{ runner.temp }}/*.log
+          retention-days: 3
