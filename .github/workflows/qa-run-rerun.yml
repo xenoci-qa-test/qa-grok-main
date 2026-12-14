@@ -1,0 +1,12 @@
+name: qa-run-rerun
+on: workflow_dispatch
+jobs:
+  flaky:
+    runs-on: xenobox
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          echo "QA_RERUN attempt=${{ github.run_attempt }} runner=$RUNNER_NAME at=$(date -u +%FT%TZ)"
+          if [ "${{ github.run_attempt }}" = "1" ]; then echo "QA_RERUN failing on purpose"; exit 7; fi
+          echo "QA_RERUN passed"
