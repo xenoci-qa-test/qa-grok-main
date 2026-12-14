@@ -1,0 +1,69 @@
+name: qa-gate5
+on:
+  workflow_dispatch:
+    inputs:
+      round:
+        required: true
+      key:
+        required: true
+jobs:
+  g5:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: a
+            dev: ""
+          - lane: b
+            dev: ""
+          - lane: c
+            dev: /Applications/Xcode_27.0.app
+    runs-on: xenobox
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: ${{ matrix.dev }}
+    steps:
+      - name: who
+        shell: bash
+        run: |
+          echo "QA_G5 who round=${{ inputs.round }} lane=${{ matrix.lane }} runner=$RUNNER_NAME at=$(date -u +%FT%TZ) xcode=$(xcodebuild -version 2>/dev/null | head -1) xcodes=$(ls -d /Applications/Xcode*.app 2>/dev/null | tr '\n' ',') os=$(sw_vers -productVersion)"
+          df -k / | tail -1 | awk '{print "QA_G5 df_start used_kb="$3" free_kb="$4}'
+      - uses: useblacksmith/stickydisk@v1
+        with:
+          key: qa-gate5-${{ inputs.key }}-${{ matrix.lane }}
+          path: sticky
+      - uses: actions/cache@v4
+        id: c
+        with:
+          path: cachedir
+          key: qa-gate5-${{ inputs.key }}-${{ matrix.lane }}
+      - name: sticky and cache
+        shell: bash
+        run: |
+          set +e
+          echo "QA_G5 sticky_mount $(mount | grep -E 'sticky|xenoci-disk' | head -2 | tr '\n' ' ')"
+          if [ -f sticky/marker.txt ]; then
+            echo "QA_G5 sticky_prev $(cat sticky/marker.txt) bytes=$(du -sk sticky | cut -f1)KiB"
+            (cd sticky && shasum -a 256 -c SUMS >/dev/null 2>&1) && echo "QA_G5 sticky_verify=ok" || echo "QA_G5 sticky_verify=bad"
+          else
+            echo "QA_G5 sticky_prev none"
+          fi
+          echo "QA_G5 cache_hit=${{ steps.c.outputs.cache-hit }}"
+          if [ "${{ steps.c.outputs.cache-hit }}" = "true" ]; then
+            echo "QA_G5 cache_restored_kb=$(du -sk cachedir | cut -f1) prev=$(cat cachedir/marker.txt)"
+            (cd cachedir && shasum -a 256 -c SUMS >/dev/null 2>&1) && echo "QA_G5 cache_verify=ok" || echo "QA_G5 cache_verify=bad"
+          else
+            mkdir -p cachedir
+            head -c 268435456 /dev/urandom > cachedir/random.bin
+            yes "xenoci gate5 compressible 0123456789 abcdefghijklmnopqrstuvwxyz" | head -c 268435456 > cachedir/text.txt
+            echo "round=${{ inputs.round }} lane=${{ matrix.lane }} run=${{ github.run_id }}" > cachedir/marker.txt
+            (cd cachedir && shasum -a 256 random.bin text.txt marker.txt > SUMS)
+            echo "QA_G5 cache_wrote_kb=$(du -sk cachedir | cut -f1)"
+          fi
+          mkdir -p sticky
+          head -c 134217728 /dev/urandom > sticky/blob.bin
+          echo "round=${{ inputs.round }} lane=${{ matrix.lane }} run=${{ github.run_id }}" > sticky/marker.txt
+          (cd sticky && shasum -a 256 blob.bin marker.txt > SUMS)
+          echo "QA_G5 sticky_wrote $(cat sticky/marker.txt) bytes=$(du -sk sticky | cut -f1)KiB"
+          df -k / | tail -1 | awk '{print "QA_G5 df_end used_kb="$3" free_kb="$4}'
+          echo "QA_G5 done lane=${{ matrix.lane }} at=$(date -u +%FT%TZ)"
