@@ -1,0 +1,12 @@
+name: qa-run-net2
+on: workflow_dispatch
+jobs:
+  net:
+    runs-on: xenobox
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          curl -sS -L -D - -o /tmp/cf.bin "https://speed.cloudflare.com/__down?bytes=100000000" -w "QA_NET2 cf code=%{http_code} size=%{size_download} speed=%{speed_download}\n" 2>&1 | grep -E 'QA_NET2|^HTTP|^x-xeno|^Via|^server' | head -8
+          head -c 300 /tmp/cf.bin | sed 's/^/QA_NET2 body /'
+          curl -sS -o /dev/null -w "QA_NET2 ghraw code=%{http_code} size=%{size_download} speed=%{speed_download}\n" "https://github.com/swiftlang/swift/archive/refs/tags/swift-6.0-RELEASE.tar.gz" -L
