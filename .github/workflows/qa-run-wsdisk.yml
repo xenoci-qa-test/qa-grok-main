@@ -1,0 +1,22 @@
+name: qa-run-wsdisk
+on: workflow_dispatch
+jobs:
+  w:
+    runs-on: xenobox
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          echo "QA_WS runner=$RUNNER_NAME ws=$GITHUB_WORKSPACE"
+          mount | grep -v -E 'devfs|map ' | sed 's/^/QA_WS mount /'
+          df -h "$GITHUB_WORKSPACE" | tail -1 | sed 's/^/QA_WS df /'
+          ls -la "$GITHUB_WORKSPACE" | sed 's/^/QA_WS ls /'
+          env | grep -i -E 'XENOCI_STICKY|XENOCI_CACHE|REPO_DISK' | sed -E 's/(CAPABILITY=).*/\1<hidden>/' | cut -c1-300 | sed 's/^/QA_WS env /'
+          ls -la "$GITHUB_WORKSPACE/.qa-ws-marker" 2>/dev/null && cat "$GITHUB_WORKSPACE/.qa-ws-marker" | sed 's/^/QA_WS prev /' || echo "QA_WS prev none"
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - shell: bash
+        run: |
+          echo "run=${{ github.run_id }} at=$(date -u +%FT%TZ)" > "$GITHUB_WORKSPACE/.qa-ws-marker"
+          echo "QA_WS wrote marker"
