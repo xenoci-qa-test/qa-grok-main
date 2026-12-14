@@ -1,0 +1,33 @@
+name: qa-run-artifact
+on: workflow_dispatch
+jobs:
+  up:
+    runs-on: xenobox
+    timeout-minutes: 15
+    steps:
+      - shell: bash
+        run: |
+          mkdir -p art && dd if=/dev/urandom of=art/big.bin bs=1m count=300 2>/dev/null
+          shasum -a 256 art/big.bin | tee sum.txt; echo "QA_ART up_start=$(date +%s)" ; echo "T0=$(date +%s)" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-big
+          path: art
+          compression-level: 0
+      - shell: bash
+        run: echo "QA_ART upload_secs=$(( $(date +%s) - T0 )) runner=$RUNNER_NAME"
+  down:
+    needs: up
+    runs-on: xenobox
+    timeout-minutes: 15
+    steps:
+      - shell: bash
+        run: echo "T0=$(date +%s)" >> $GITHUB_ENV
+      - uses: actions/download-artifact@v4
+        with:
+          name: qa-big
+          path: got
+      - shell: bash
+        run: |
+          s=$(( $(date +%s) - T0 )); echo "QA_ART download_secs=$s mbps=$(( 300 / (s>0?s:1) )) runner=$RUNNER_NAME"
+          shasum -a 256 got/big.bin | sed 's/^/QA_ART sum /'
