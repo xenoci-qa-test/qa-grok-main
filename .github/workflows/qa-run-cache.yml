@@ -1,0 +1,36 @@
+name: qa-run-cache
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        required: true
+jobs:
+  save:
+    runs-on: xenobox
+    timeout-minutes: 15
+    steps:
+      - shell: bash
+        run: |
+          mkdir -p cdata && cd cdata
+          for i in $(seq 1 20); do dd if=/dev/urandom of=f$i bs=1m count=10 2>/dev/null; done
+          ln -s f1 link1; chmod 750 f2
+          shasum -a 256 f* | shasum -a 256 | tee ../sum.txt
+          echo "QA_SAVE host=$(hostname) runner=$RUNNER_NAME sum=$(cut -c1-16 ../sum.txt)"
+      - uses: actions/cache/save@v4
+        with:
+          path: cdata
+          key: qa-run-${{ inputs.key }}
+  restore:
+    needs: save
+    runs-on: xenobox
+    timeout-minutes: 15
+    steps:
+      - uses: actions/cache/restore@v4
+        id: r
+        with:
+          path: cdata
+          key: qa-run-${{ inputs.key }}
+      - shell: bash
+        run: |
+          echo "QA_RESTORE hit=${{ steps.r.outputs.cache-hit }} host=$(hostname) runner=$RUNNER_NAME"
+          cd cdata && echo "QA_RESTORE sum=$(shasum -a 256 f* | shasum -a 256 | cut -c1-16) link=$(readlink link1) perm=$(stat -f %Lp f2)"

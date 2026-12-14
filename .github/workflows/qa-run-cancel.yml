@@ -1,0 +1,19 @@
+name: qa-run-cancel
+on: workflow_dispatch
+jobs:
+  hold:
+    runs-on: xenobox
+    timeout-minutes: 30
+    steps:
+      - shell: bash
+        run: |
+          echo "QA_CANCEL_HOLD host=$(hostname) runner=$RUNNER_NAME at=$(date -u +%FT%TZ)"
+          sleep 1500
+  tmo:
+    runs-on: xenobox
+    timeout-minutes: 1
+    steps:
+      - shell: bash
+        run: |
+          echo "QA_TIMEOUT host=$(hostname) runner=$RUNNER_NAME at=$(date -u +%FT%TZ)"
+          sleep 600
