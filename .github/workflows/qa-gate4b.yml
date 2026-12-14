@@ -1,0 +1,87 @@
+name: qa-gate4b
+on: workflow_dispatch
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: icecubes-spm-release
+            repo: Dimillian/IceCubesApp
+            ref: main
+          - app: element-pods
+            repo: element-hq/element-ios
+            ref: develop
+    runs-on: xenobox
+    timeout-minutes: 75
+    steps:
+      - shell: bash
+        run: |
+          echo "QA_G4 start app=${{ matrix.app }} runner=$RUNNER_NAME host=$(hostname) at=$(date -u +%FT%TZ)"
+          sw_vers | tr '\n' ' ' | sed 's/^/QA_G4 os /'; echo
+          xcodebuild -version | tr '\n' ' ' | sed 's/^/QA_G4 xcode /'; echo
+          sysctl -n hw.ncpu hw.memsize | tr '\n' ' ' | sed 's/^/QA_G4 hw /'; echo
+          df -g / | tail -1 | sed 's/^/QA_G4 df_start /'
+          ( while true; do echo "QA_G4 sample at=$(date -u +%T) df_free_gb=$(df -g / | tail -1 | awk '{print $4}') mem_free_pages=$(vm_stat | awk '/Pages free/{gsub(/\./,"",$3);print $3}') swap=$(sysctl -n vm.swapusage | awk '{print $6}') load=$(sysctl -n vm.loadavg | awk '{print $2}')"; sleep 60; done ) &
+          echo $! > "$RUNNER_TEMP/sampler.pid"
+          disown
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: app
+      - name: deps
+        shell: bash
+        working-directory: app
+        run: |
+          s=$(date +%s)
+          case "${{ matrix.app }}" in
+            wikipedia-spm)
+              ./scripts/setup_bundle_id ci
+              ls Configurations/OpenSourceDebug.xcconfig
+              ;;
+            icecubes-spm-release)
+              cp IceCubesApp.xcconfig.template IceCubesApp.xcconfig
+              ;;
+            element-pods)
+              git clone -q https://github.com/matrix-org/matrix-ios-sdk.git matrix-ios-sdk && git -C matrix-ios-sdk checkout -q 097208ccc5bec72b37261d8ea0bc857c9ccd8361 && echo "QA_G4 sdk=097208ccc5bec72b37261d8ea0bc857c9ccd8361"
+              which xcodegen || brew install xcodegen > "$RUNNER_TEMP/brew.log" 2>&1 || { tail -30 "$RUNNER_TEMP/brew.log"; exit 1; }
+              xcodegen > "$RUNNER_TEMP/xcodegen.log" 2>&1 || { tail -30 "$RUNNER_TEMP/xcodegen.log"; exit 1; }
+              (bundle install > "$RUNNER_TEMP/bundle.log" 2>&1 && bundle exec pod install > "$RUNNER_TEMP/pod.log" 2>&1) || pod install > "$RUNNER_TEMP/pod.log" 2>&1 || { tail -40 "$RUNNER_TEMP/pod.log"; exit 1; }
+              tail -3 "$RUNNER_TEMP/pod.log"
+              ;;
+          esac
+          echo "QA_G4 deps_secs=$(( $(date +%s) - s ))"
+      - name: build
+        shell: bash
+        working-directory: app
+        run: |
+          s=$(date +%s)
+          sim="generic/platform=iOS Simulator"
+          set -o pipefail
+          ( while true; do echo "QA_G4 sample at=$(date -u +%T) df_free_gb=$(df -g / | tail -1 | awk '{print $4}') mem_free_pages=$(vm_stat | awk '/Pages free/{gsub(/\./,"",$3);print $3}') swap=$(sysctl -n vm.swapusage | awk '{print $6}') load=$(sysctl -n vm.loadavg | awk '{print $2}')"; sleep 60; done ) &
+          smp=$!
+          case "${{ matrix.app }}" in
+            wikipedia-spm) xcodebuild -project Wikipedia.xcodeproj -scheme Wikipedia -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 ;;
+            icecubes-spm-release) xcodebuild -project IceCubesApp.xcodeproj -scheme IceCubesApp -destination "generic/platform=iOS" -configuration Release CODE_SIGNING_ALLOWED=NO -skipMacroValidation -skipPackagePluginValidation -archivePath "$RUNNER_TEMP/ice.xcarchive" archive > "$RUNNER_TEMP/build.log" 2>&1 && xcodebuild -project IceCubesApp.xcodeproj -scheme IceCubesApp -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO -skipMacroValidation -skipPackagePluginValidation build >> "$RUNNER_TEMP/build.log" 2>&1 ;;
+            element-pods) xcodebuild -workspace Riot.xcworkspace -scheme Riot -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 && xcodebuild -workspace Riot.xcworkspace -scheme Riot -destination "generic/platform=iOS" -configuration Release CODE_SIGNING_ALLOWED=NO -archivePath "$RUNNER_TEMP/riot.xcarchive" archive >> "$RUNNER_TEMP/build.log" 2>&1 ;;
+          esac
+          rc=$?
+          kill $smp 2>/dev/null
+          echo "QA_G4 build_rc=$rc build_secs=$(( $(date +%s) - s ))"
+          grep -E "error:|\*\* BUILD" "$RUNNER_TEMP/build.log" | tail -8 | sed 's/^/QA_G4 why /'
+          exit $rc
+      - name: end
+        if: always()
+        shell: bash
+        run: |
+          kill "$(cat "$RUNNER_TEMP/sampler.pid")" 2>/dev/null || true
+          df -g / | tail -1 | sed 's/^/QA_G4 df_end /'
+          echo "QA_G4 end app=${{ matrix.app }} at=$(date -u +%FT%TZ)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.app }}
+          path: |
+            ${{ runner.temp }}/*.log
+          retention-days: 3
