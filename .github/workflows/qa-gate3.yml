@@ -1,0 +1,64 @@
+name: qa-gate3
+on: workflow_dispatch
+jobs:
+  plant:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: xenobox
+    timeout-minutes: 20
+    steps:
+      - shell: bash
+        run: |
+          tag="QAGATE3-${{ github.run_id }}-${{ matrix.n }}"
+          echo "QA_G3 plant n=${{ matrix.n }} runner=$RUNNER_NAME host=$(hostname) start=$(date -u +%FT%TZ)"
+          security add-generic-password -a qagate3 -s "$tag" -w "secret-$tag" ~/Library/Keychains/login.keychain-db 2>&1 | sed 's/^/QA_G3 kc_add /' || true
+          kc=$(security create-keychain -p qa "$HOME/Library/Keychains/qagate3-${{ matrix.n }}.keychain-db" 2>&1 && echo made)
+          echo "QA_G3 kc_create $kc"
+          mkdir -p ~/qagate3 ~/Library/Caches/qagate3 ~/.ssh
+          echo "$tag" > ~/qagate3/marker.txt
+          echo "$tag" > ~/Library/Caches/qagate3/marker.txt
+          echo "# $tag" >> ~/.ssh/known_hosts
+          echo "export QAGATE3_RC=$tag" >> ~/.zshrc
+          echo "export QAGATE3_RC=$tag" >> ~/.bash_profile
+          launchctl setenv QAGATE3_LAUNCHD "$tag" 2>&1 | sed 's/^/QA_G3 launchctl /' || true
+          git config --global qagate3.marker "$tag"
+          defaults write com.xenoci.qagate3 marker "$tag"
+          echo "$tag" > /tmp/qagate3-marker.txt
+          echo "$tag" > "$RUNNER_TEMP/../qagate3-marker.txt" 2>/dev/null || true
+          nohup bash -c "exec -a qagate3-sleeper-$tag sleep 3600" >/dev/null 2>&1 &
+          echo "QA_G3 planted n=${{ matrix.n }} tag=$tag"
+          sleep 45
+  check:
+    needs: plant
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: xenobox
+    timeout-minutes: 20
+    steps:
+      - shell: bash
+        run: |
+          echo "QA_G3 check n=${{ matrix.n }} runner=$RUNNER_NAME host=$(hostname) start=$(date -u +%FT%TZ)"
+          hits=0
+          hit(){ hits=$((hits+1)); echo "QA_G3 LEFTOVER $1"; }
+          security dump-keychain ~/Library/Keychains/login.keychain-db 2>/dev/null | grep -q QAGATE3 && hit keychain_item
+          ls ~/Library/Keychains/ 2>/dev/null | grep -q qagate3 && hit keychain_file
+          security list-keychains 2>/dev/null | grep -q qagate3 && hit keychain_search_list
+          [ -e ~/qagate3 ] && hit home_dir
+          [ -e ~/Library/Caches/qagate3 ] && hit caches_dir
+          grep -q QAGATE3 ~/.ssh/known_hosts 2>/dev/null && hit known_hosts
+          grep -q QAGATE3 ~/.zshrc 2>/dev/null && hit zshrc
+          grep -q QAGATE3 ~/.bash_profile 2>/dev/null && hit bash_profile
+          [ -n "$(launchctl getenv QAGATE3_LAUNCHD 2>/dev/null)" ] && hit launchd_env
+          env | grep -q QAGATE3 && hit process_env
+          git config --global --get qagate3.marker >/dev/null 2>&1 && hit git_global
+          defaults read com.xenoci.qagate3 marker >/dev/null 2>&1 && hit defaults
+          [ -e /tmp/qagate3-marker.txt ] && hit tmp_file
+          ls "$RUNNER_TEMP/.." 2>/dev/null | grep -q qagate3 && hit runner_work
+          pgrep -fl qagate3-sleeper >/dev/null 2>&1 && hit process
+          grep -rl QAGATE3 ~ --include='*' -s 2>/dev/null | grep -v -E '/actions-runner/_diag/|/_work/_temp/' | head -5 | sed 's/^/QA_G3 grep_home /'
+          echo "QA_G3 RESULT n=${{ matrix.n }} leftovers=$hits"
