@@ -1,0 +1,12 @@
+name: qa-run-longline
+on: workflow_dispatch
+jobs:
+  long:
+    runs-on: xenobox
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          python3 -c "print('QA_LONG_START ' + 'A'*200000 + ' QA_LONG_END')"
+          python3 -c "print('QA_MID_START ' + 'B'*20000 + ' QA_MID_END')"
+          echo QA_SHORT_OK
