@@ -12,9 +12,9 @@ jobs:
           - app: icecubes-spm
             repo: Dimillian/IceCubesApp
             ref: main
-          - app: mattermost-pods
-            repo: mattermost/mattermost-mobile
-            ref: main
+          - app: element-pods
+            repo: element-hq/element-ios
+            ref: develop
     runs-on: xenobox
     timeout-minutes: 75
     steps:
@@ -32,21 +32,25 @@ jobs:
           repository: ${{ matrix.repo }}
           ref: ${{ matrix.ref }}
           path: app
-          submodules: recursive
       - name: deps
         shell: bash
         working-directory: app
         run: |
           s=$(date +%s)
           case "${{ matrix.app }}" in
-            mattermost-pods)
-              node --version; npm --version
-              npm ci --no-audit --no-fund > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -40 "$RUNNER_TEMP/deps.log"; exit 1; }
-              cd ios
-              (bundle install > "$RUNNER_TEMP/bundle.log" 2>&1 && bundle exec pod install) > "$RUNNER_TEMP/pod.log" 2>&1 || pod install > "$RUNNER_TEMP/pod.log" 2>&1 || { tail -40 "$RUNNER_TEMP/pod.log"; exit 1; }
+            wikipedia-spm)
+              ./scripts/setup_bundle_id ci
+              ls Configurations/OpenSourceDebug.xcconfig
+              ;;
+            icecubes-spm)
+              cp IceCubesApp.xcconfig.template IceCubesApp.xcconfig
+              ;;
+            element-pods)
+              which xcodegen || brew install xcodegen > "$RUNNER_TEMP/brew.log" 2>&1 || { tail -30 "$RUNNER_TEMP/brew.log"; exit 1; }
+              xcodegen > "$RUNNER_TEMP/xcodegen.log" 2>&1 || { tail -30 "$RUNNER_TEMP/xcodegen.log"; exit 1; }
+              (bundle install > "$RUNNER_TEMP/bundle.log" 2>&1 && bundle exec pod install > "$RUNNER_TEMP/pod.log" 2>&1) || pod install > "$RUNNER_TEMP/pod.log" 2>&1 || { tail -40 "$RUNNER_TEMP/pod.log"; exit 1; }
               tail -3 "$RUNNER_TEMP/pod.log"
               ;;
-            *) echo "spm deps resolved by xcodebuild" ;;
           esac
           echo "QA_G4 deps_secs=$(( $(date +%s) - s ))"
       - name: build
@@ -59,7 +63,7 @@ jobs:
           case "${{ matrix.app }}" in
             wikipedia-spm) xcodebuild -project Wikipedia.xcodeproj -scheme Wikipedia -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 ;;
             icecubes-spm) xcodebuild -project IceCubesApp.xcodeproj -scheme IceCubesApp -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO -skipMacroValidation -skipPackagePluginValidation build > "$RUNNER_TEMP/build.log" 2>&1 ;;
-            mattermost-pods) cd ios && xcodebuild -workspace Mattermost.xcworkspace -scheme Mattermost -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 ;;
+            element-pods) xcodebuild -workspace Riot.xcworkspace -scheme Riot -destination "$sim" -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 ;;
           esac
           rc=$?
           echo "QA_G4 build_rc=$rc build_secs=$(( $(date +%s) - s ))"
