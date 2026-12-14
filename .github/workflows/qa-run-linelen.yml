@@ -1,0 +1,17 @@
+name: qa-run-linelen
+on: workflow_dispatch
+jobs:
+  len:
+    strategy:
+      matrix:
+        os: [xenobox, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - shell: bash
+        run: |
+          for n in 1000 5000 10000 20000 50000; do
+            s=$(date +%s.%N)
+            python3 -c "print('QA_LEN$n ' + 'C'*$n)"
+            echo "QA_LENT n=$n after=$(echo "$(date +%s.%N) - $s" | bc)"
+          done
