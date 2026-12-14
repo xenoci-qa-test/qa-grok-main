@@ -1,0 +1,18 @@
+name: qa-run-xcodes
+on: workflow_dispatch
+jobs:
+  x:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    runs-on: xenobox
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          for a in /Applications/Xcode*.app; do
+            if [ -L "$a" ]; then k=link; elif [ -f "$a/.xenoci-substitute" ]; then k="standin->$(head -n1 "$a/.xenoci-substitute")"; else k="real $(defaults read "$a/Contents/Info" CFBundleShortVersionString 2>/dev/null)"; fi
+            echo "QA_XC n=${{ matrix.n }} runner=$RUNNER_NAME $(basename "$a") $k"
+          done
+          echo "QA_XC n=${{ matrix.n }} runner=$RUNNER_NAME default=$(xcodebuild -version | head -1) sims=$(xcrun simctl list runtimes 2>/dev/null | grep -c iOS)"
