@@ -1,0 +1,12 @@
+name: hotfix-xenobox-macos
+on:
+  push:
+    paths:
+      - .github/workflows/hotfix-xenobox-macos.yml
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: xenobox-macos
+    timeout-minutes: 10
+    steps:
+      - run: echo xenobox-macos-ok && sw_vers
