@@ -1,0 +1,41 @@
+name: qa-r29-sticky
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        required: true
+      hold:
+        required: false
+        default: "0"
+jobs:
+  s:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: who
+        shell: bash
+        run: echo "QA_R29 who runner=$RUNNER_NAME at=$(date -u +%FT%TZ) os=$(sw_vers -productVersion) free_kb=$(df -k / | tail -1 | awk '{print $4}')"
+      - uses: useblacksmith/stickydisk@v1
+        with:
+          key: qa-r29-${{ inputs.key }}
+          path: sticky
+      - name: sticky
+        shell: bash
+        run: |
+          set +e
+          if [ -f sticky/marker.txt ]; then
+            echo "QA_R29 sticky_prev $(cat sticky/marker.txt)"
+            (cd sticky && shasum -a 256 -c SUMS >/dev/null 2>&1) && echo "QA_R29 sticky_verify=ok" || echo "QA_R29 sticky_verify=bad"
+          else
+            echo "QA_R29 sticky_prev none"
+          fi
+          head -c 4194304 /dev/urandom > sticky/blob-${{ github.run_id }}
+          echo "run=${{ github.run_id }} at=$(date -u +%FT%TZ)" > sticky/marker.txt
+          (cd sticky && shasum -a 256 marker.txt blob-* > SUMS)
+          echo "QA_R29 sticky_files $(ls sticky | wc -l) kb=$(du -sk sticky | cut -f1)"
+          echo "QA_R29 home_leftover $(ls -a ~ | grep -c qa-r29-home) env_leftover=${QA_R29_LEAK:-none}"
+          touch ~/qa-r29-home-${{ github.run_id }}
+      - name: hold
+        if: inputs.hold != '0'
+        shell: bash
+        run: sleep ${{ inputs.hold }}
