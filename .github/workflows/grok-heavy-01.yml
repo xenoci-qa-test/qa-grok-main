@@ -1,0 +1,341 @@
+name: grok-heavy-01
+
+on:
+  workflow_dispatch:
+
+jobs:
+  parallel-a:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Runner and sticky disk probe (A)
+        run: |
+          set -euo pipefail
+          echo "=== JOB: parallel-a ==="
+          echo "START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "HOST=$(hostname) RUNNER=${RUNNER_NAME:-unknown} HOME=$HOME"
+          sw_vers || true
+          swift --version
+          df -h "$HOME" /tmp
+          STICKY_DIR="$HOME/Library/Caches/grok-heavy-sticky"
+          mkdir -p "$STICKY_DIR"
+          if [ -f "$STICKY_DIR/marker.txt" ]; then
+            echo "STICKY_DISK=HIT"
+            cat "$STICKY_DIR/marker.txt"
+          else
+            echo "STICKY_DISK=MISS"
+          fi
+          echo "last_run=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT} job=parallel-a utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$STICKY_DIR/marker.txt"
+          if [ ! -f "$STICKY_DIR/payload.bin" ]; then
+            dd if=/dev/zero of="$STICKY_DIR/payload.bin" bs=1048576 count=32 2>/dev/null
+          fi
+          ls -lh "$STICKY_DIR"
+
+      - name: Prepare Swift package (A)
+        run: |
+          set -euo pipefail
+          mkdir -p swift-pkg/Sources/HeavyCore swift-pkg/Sources/HeavyCLI swift-pkg/Tests/HeavyCoreTests
+          cat <<'EOF' > swift-pkg/Package.swift
+          // swift-tools-version: 5.9
+          import PackageDescription
+
+          let package = Package(
+              name: "HeavyPkg",
+              platforms: [.macOS(.v13)],
+              products: [
+                  .library(name: "HeavyCore", targets: ["HeavyCore"]),
+                  .executable(name: "HeavyCLI", targets: ["HeavyCLI"])
+              ],
+              targets: [
+                  .target(name: "HeavyCore"),
+                  .executableTarget(name: "HeavyCLI", dependencies: ["HeavyCore"]),
+                  .testTarget(name: "HeavyCoreTests", dependencies: ["HeavyCore"])
+              ]
+          )
+          EOF
+          cat <<'EOF' > swift-pkg/Sources/HeavyCore/Engine.swift
+          import Foundation
+
+          public struct HeavyEngine {
+              public init() {}
+
+              public func computeChecksum(iterations: Int) -> UInt64 {
+                  var acc: UInt64 = 1469598103934665603
+                  for i in 0..<iterations {
+                      acc ^= UInt64(i &* 2654435761)
+                      acc = acc &* 1099511628211
+                  }
+                  return acc
+              }
+
+              public func fib(_ n: Int) -> Int {
+                  guard n > 1 else { return n }
+                  var a = 0
+                  var b = 1
+                  for _ in 2...n {
+                      let next = a + b
+                      a = b
+                      b = next
+                  }
+                  return b
+              }
+          }
+          EOF
+          cat <<'EOF' > swift-pkg/Sources/HeavyCLI/main.swift
+          import HeavyCore
+
+          let engine = HeavyEngine()
+          print("checksum=\(engine.computeChecksum(iterations: 200000)) fib40=\(engine.fib(40))")
+          EOF
+          cat <<'EOF' > swift-pkg/Tests/HeavyCoreTests/EngineTests.swift
+          import XCTest
+          @testable import HeavyCore
+
+          final class EngineTests: XCTestCase {
+              func testFib() {
+                  let engine = HeavyEngine()
+                  XCTAssertEqual(engine.fib(0), 0)
+                  XCTAssertEqual(engine.fib(1), 1)
+                  XCTAssertEqual(engine.fib(10), 55)
+                  XCTAssertEqual(engine.fib(40), 102334155)
+              }
+
+              func testChecksumDeterministic() {
+                  let engine = HeavyEngine()
+                  let a = engine.computeChecksum(iterations: 100000)
+                  let b = engine.computeChecksum(iterations: 100000)
+                  XCTAssertEqual(a, b)
+                  XCTAssertNotEqual(a, 0)
+              }
+          }
+          EOF
+          find swift-pkg -type f -exec touch -t 202601010000 {} +
+
+      - name: Restore SwiftPM cache (A)
+        id: spm-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            swift-pkg/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: grok-heavy-01-spm-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Build and test Swift package (A)
+        run: |
+          set -euo pipefail
+          echo "ACTIONS_CACHE_HIT=${{ steps.spm-cache.outputs.cache-hit }}"
+          cd swift-pkg
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          .build/release/HeavyCLI
+          echo "TIMING_MS build=$((T1-T0)) test=$((T2-T1)) total=$((T2-T0))"
+          echo "END_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  parallel-b:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Runner and sticky disk probe (B)
+        run: |
+          set -euo pipefail
+          echo "=== JOB: parallel-b ==="
+          echo "START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "HOST=$(hostname) RUNNER=${RUNNER_NAME:-unknown} HOME=$HOME"
+          sw_vers || true
+          swift --version
+          df -h "$HOME" /tmp
+          STICKY_DIR="$HOME/Library/Caches/grok-heavy-sticky"
+          mkdir -p "$STICKY_DIR"
+          if [ -f "$STICKY_DIR/marker.txt" ]; then
+            echo "STICKY_DISK=HIT"
+            cat "$STICKY_DIR/marker.txt"
+          else
+            echo "STICKY_DISK=MISS"
+          fi
+          echo "last_run=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT} job=parallel-b utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$STICKY_DIR/marker.txt"
+
+      - name: Prepare Swift package (B)
+        run: |
+          set -euo pipefail
+          mkdir -p swift-pkg-b/Sources/ParallelLib swift-pkg-b/Tests/ParallelLibTests
+          cat <<'EOF' > swift-pkg-b/Package.swift
+          // swift-tools-version: 5.9
+          import PackageDescription
+
+          let package = Package(
+              name: "ParallelPkg",
+              platforms: [.macOS(.v13)],
+              targets: [
+                  .target(name: "ParallelLib"),
+                  .testTarget(name: "ParallelLibTests", dependencies: ["ParallelLib"])
+              ]
+          )
+          EOF
+          cat <<'EOF' > swift-pkg-b/Sources/ParallelLib/SortCheck.swift
+          public func sortedSum(_ count: Int) -> Int {
+              let arr = (0..<count).reversed().sorted()
+              return arr.reduce(0, +)
+          }
+          EOF
+          cat <<'EOF' > swift-pkg-b/Tests/ParallelLibTests/SortCheckTests.swift
+          import XCTest
+          @testable import ParallelLib
+
+          final class SortCheckTests: XCTestCase {
+              func testSortedSum() {
+                  XCTAssertEqual(sortedSum(1000), 499500)
+              }
+          }
+          EOF
+          find swift-pkg-b -type f -exec touch -t 202601010000 {} +
+
+      - name: Restore SwiftPM cache (B)
+        id: spm-cache-b
+        uses: actions/cache@v4
+        with:
+          path: |
+            swift-pkg-b/.build
+          key: grok-heavy-01-spmb-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Build and test Swift package (B)
+        run: |
+          set -euo pipefail
+          echo "ACTIONS_CACHE_HIT=${{ steps.spm-cache-b.outputs.cache-hit }}"
+          cd swift-pkg-b
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "TIMING_MS build=$((T1-T0)) test=$((T2-T1)) total=$((T2-T0))"
+          echo "END_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  sticky-hit-verify:
+    runs-on: xenobox-macos-latest
+    needs: [parallel-a, parallel-b]
+    timeout-minutes: 25
+    steps:
+      - name: Verify sticky disk persistence (2nd consecutive run)
+        run: |
+          set -euo pipefail
+          echo "=== JOB: sticky-hit-verify ==="
+          echo "START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "HOST=$(hostname) RUNNER=${RUNNER_NAME:-unknown} HOME=$HOME"
+          STICKY_DIR="$HOME/Library/Caches/grok-heavy-sticky"
+          if [ -f "$STICKY_DIR/marker.txt" ]; then
+            echo "STICKY_DISK=HIT"
+            cat "$STICKY_DIR/marker.txt"
+          else
+            echo "STICKY_DISK=MISS"
+          fi
+          if [ -f "$STICKY_DIR/payload.bin" ]; then
+            echo "STICKY_PAYLOAD=HIT size=$(stat -f%z "$STICKY_DIR/payload.bin")"
+          else
+            echo "STICKY_PAYLOAD=MISS"
+          fi
+
+      - name: Prepare identical Swift package (Hit check)
+        run: |
+          set -euo pipefail
+          mkdir -p swift-pkg/Sources/HeavyCore swift-pkg/Sources/HeavyCLI swift-pkg/Tests/HeavyCoreTests
+          cat <<'EOF' > swift-pkg/Package.swift
+          // swift-tools-version: 5.9
+          import PackageDescription
+
+          let package = Package(
+              name: "HeavyPkg",
+              platforms: [.macOS(.v13)],
+              products: [
+                  .library(name: "HeavyCore", targets: ["HeavyCore"]),
+                  .executable(name: "HeavyCLI", targets: ["HeavyCLI"])
+              ],
+              targets: [
+                  .target(name: "HeavyCore"),
+                  .executableTarget(name: "HeavyCLI", dependencies: ["HeavyCore"]),
+                  .testTarget(name: "HeavyCoreTests", dependencies: ["HeavyCore"])
+              ]
+          )
+          EOF
+          cat <<'EOF' > swift-pkg/Sources/HeavyCore/Engine.swift
+          import Foundation
+
+          public struct HeavyEngine {
+              public init() {}
+
+              public func computeChecksum(iterations: Int) -> UInt64 {
+                  var acc: UInt64 = 1469598103934665603
+                  for i in 0..<iterations {
+                      acc ^= UInt64(i &* 2654435761)
+                      acc = acc &* 1099511628211
+                  }
+                  return acc
+              }
+
+              public func fib(_ n: Int) -> Int {
+                  guard n > 1 else { return n }
+                  var a = 0
+                  var b = 1
+                  for _ in 2...n {
+                      let next = a + b
+                      a = b
+                      b = next
+                  }
+                  return b
+              }
+          }
+          EOF
+          cat <<'EOF' > swift-pkg/Sources/HeavyCLI/main.swift
+          import HeavyCore
+
+          let engine = HeavyEngine()
+          print("checksum=\(engine.computeChecksum(iterations: 200000)) fib40=\(engine.fib(40))")
+          EOF
+          cat <<'EOF' > swift-pkg/Tests/HeavyCoreTests/EngineTests.swift
+          import XCTest
+          @testable import HeavyCore
+
+          final class EngineTests: XCTestCase {
+              func testFib() {
+                  let engine = HeavyEngine()
+                  XCTAssertEqual(engine.fib(0), 0)
+                  XCTAssertEqual(engine.fib(1), 1)
+                  XCTAssertEqual(engine.fib(10), 55)
+                  XCTAssertEqual(engine.fib(40), 102334155)
+              }
+
+              func testChecksumDeterministic() {
+                  let engine = HeavyEngine()
+                  let a = engine.computeChecksum(iterations: 100000)
+                  let b = engine.computeChecksum(iterations: 100000)
+                  XCTAssertEqual(a, b)
+                  XCTAssertNotEqual(a, 0)
+              }
+          }
+          EOF
+          find swift-pkg -type f -exec touch -t 202601010000 {} +
+
+      - name: Restore SwiftPM cache (Hit check)
+        id: spm-cache-hit
+        uses: actions/cache@v4
+        with:
+          path: |
+            swift-pkg/.build
+            ~/Library/Caches/org.swift.swiftpm
+          key: grok-heavy-01-spm-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Measure warm build and test
+        run: |
+          set -euo pipefail
+          echo "ACTIONS_CACHE_HIT=${{ steps.spm-cache-hit.outputs.cache-hit }}"
+          cd swift-pkg
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          .build/release/HeavyCLI
+          echo "TIMING_MS build=$((T1-T0)) test=$((T2-T1)) total=$((T2-T0))"
+          echo "END_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
