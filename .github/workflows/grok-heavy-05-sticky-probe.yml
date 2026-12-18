@@ -1,0 +1,52 @@
+name: grok-heavy-05-sticky-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-and-cache-probe:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect sticky mounts, symlinks, and DerivedData
+        run: |
+          set -euo pipefail
+          echo "START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "HOST=$(hostname) RUNNER=${RUNNER_NAME:-unknown} HOME=$HOME"
+          echo "PWD=$(pwd)"
+          echo "REAL_PWD=$(pwd -P)"
+          echo "GITHUB_WORKSPACE=${GITHUB_WORKSPACE:-unset}"
+          ls -la "$HOME/Library/Developer/Xcode" || true
+          ls -la "$HOME/Library/Caches" | head -n 40 || true
+          ls -la /Volumes || true
+          ls -la "$HOME/.xenoci-disk" || true
+          DD_DEFAULT="$HOME/Library/Developer/Xcode/DerivedData"
+          mkdir -p "$DD_DEFAULT/grok-probe"
+          if [ -f "$DD_DEFAULT/grok-probe/marker.txt" ]; then
+            echo "DEFAULT_DD_STICKY=HIT"
+            cat "$DD_DEFAULT/grok-probe/marker.txt"
+          else
+            echo "DEFAULT_DD_STICKY=MISS"
+          fi
+          echo "run=${GITHUB_RUN_ID} host=$(hostname) pwd=$(pwd -P) utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$DD_DEFAULT/grok-probe/marker.txt"
+
+      - name: Cache test with explicit relative path (gtar stat repro)
+        id: cache-rel
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: grok-heavy-05-rel-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Build repo SwiftPM package and verify cache
+        run: |
+          set -euo pipefail
+          echo "CACHE_REL_HIT=${{ steps.cache-rel.outputs.cache-hit }}"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_TEST_MS=$((T1-T0))"
+          ls -ld .build || true
+          echo "END_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
