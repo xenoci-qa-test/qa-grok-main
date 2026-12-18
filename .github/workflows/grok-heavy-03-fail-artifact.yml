@@ -1,0 +1,73 @@
+name: grok-heavy-03-fail-artifact
+
+on:
+  workflow_dispatch:
+
+jobs:
+  large-artifact-produce:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Generate 25MB build artifact and checksum
+        run: |
+          set -euo pipefail
+          echo "START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "HOST=$(hostname) RUNNER=${RUNNER_NAME:-unknown} ATTEMPT=${GITHUB_RUN_ATTEMPT}"
+          mkdir -p out-artifact
+          dd if=/dev/urandom of=out-artifact/bundle-25m.bin bs=1048576 count=25 2>/dev/null
+          shasum -a 256 out-artifact/bundle-25m.bin > out-artifact/checksums.txt
+          echo "run_id=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT}" > out-artifact/meta.txt
+          ls -lh out-artifact
+          cat out-artifact/checksums.txt
+
+      - name: Upload 25MB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-25m-bundle-${{ github.run_id }}
+          path: out-artifact
+          retention-days: 1
+
+  intentional-fail-for-rerun:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fail on attempt 1, recover on attempt >= 2
+        run: |
+          set -euo pipefail
+          echo "START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "HOST=$(hostname) RUNNER=${RUNNER_NAME:-unknown} ATTEMPT=${GITHUB_RUN_ATTEMPT}"
+          mkdir -p diag
+          echo "attempt=${GITHUB_RUN_ATTEMPT} utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)" > diag/status.txt
+          if [ "${GITHUB_RUN_ATTEMPT}" = "1" ]; then
+            echo "INTENTIONAL_FAILURE_ON_ATTEMPT_1" | tee -a diag/status.txt
+            exit 1
+          fi
+          echo "RECOVERED_ON_ATTEMPT_${GITHUB_RUN_ATTEMPT}" | tee -a diag/status.txt
+
+      - name: Upload diagnostic artifact on failure or recovery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-diag-attempt-${{ github.run_attempt }}-${{ github.run_id }}
+          path: diag
+          retention-days: 1
+
+  downstream-verify-artifact:
+    runs-on: xenobox-macos-latest
+    needs: [large-artifact-produce, intentional-fail-for-rerun]
+    timeout-minutes: 15
+    steps:
+      - name: Download 25MB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: heavy-25m-bundle-${{ github.run_id }}
+          path: downloaded-artifact
+
+      - name: Verify 25MB artifact integrity
+        run: |
+          set -euo pipefail
+          ls -lh downloaded-artifact
+          cat downloaded-artifact/meta.txt
+          (cd downloaded-artifact && shasum -a 256 -c checksums.txt)
+          echo "ARTIFACT_INTEGRITY=PASS"
+          echo "END_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
