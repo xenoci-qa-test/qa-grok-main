@@ -1,0 +1,121 @@
+name: grok-heavy-82-disk-io-fsync-vs-nofsync-smallfiles
+
+on:
+  workflow_dispatch:
+
+jobs:
+  disk-io-dissect-and-go-cgo:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect sticky disk and benchmark fsync nofsync smallfiles
+        run: |
+          set -euo pipefail
+          echo "PWD_P=$(pwd -P)"
+          echo "MOUNT_XENOCI=$(mount | grep -i xenoci || true)"
+          diskutil info /Users/admin/.xenoci-disk 2>&1 | grep -E 'Device Node|Protocol|Solid State|Virtual|File System|Volume Name|Disk Size|Device Block Size|Media Name' || true
+          python3 -c '
+          import os, shutil, time
+
+          def bench_seq(label, path, do_fsync):
+              chunk = b"\x5a" * (1024 * 1024)
+              t0 = time.perf_counter()
+              with open(path, "wb") as f:
+                  for _ in range(128):
+                      f.write(chunk)
+                  f.flush()
+                  if do_fsync:
+                      os.fsync(f.fileno())
+              t1 = time.perf_counter()
+              os.remove(path)
+              mb_s = 128.0 / (t1 - t0)
+              print(f"{label}={mb_s:.1f}")
+
+          def bench_small(label, root):
+              shutil.rmtree(root, ignore_errors=True)
+              os.makedirs(root, exist_ok=True)
+              payload = b"a" * 4096
+              t0 = time.perf_counter()
+              for i in range(1000):
+                  with open(os.path.join(root, f"f_{i:04d}.dat"), "wb") as f:
+                      f.write(payload)
+              t1 = time.perf_counter()
+              shutil.rmtree(root)
+              t2 = time.perf_counter()
+              print(f"{label}_CREATE_MS={int((t1 - t0)*1000)}")
+              print(f"{label}_DELETE_MS={int((t2 - t1)*1000)}")
+
+          bench_seq("WS_NOFSYNC_MB_S", ".qa-nf-82.bin", False)
+          bench_seq("WS_FSYNC_MB_S", ".qa-fs-82.bin", True)
+          bench_seq("TMP_NOFSYNC_MB_S", "/tmp/qa-nf-82.bin", False)
+          bench_seq("TMP_FSYNC_MB_S", "/tmp/qa-fs-82.bin", True)
+          bench_small("WS_1K4K", ".qa-small-82")
+          bench_small("TMP_1K4K", "/tmp/qa-small-82")
+          '
+          echo "DISK_DISSECT_OK=YES"
+
+      - name: Setup Go via actions setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: Run Go CGO and race test with separate cgo file
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-go-82
+          python3 -c '
+          import pathlib
+          p = pathlib.Path("/tmp/qa-go-82")
+          (p / "go.mod").write_text("module qago82\n\ngo 1.23\n")
+          (p / "cgo.go").write_text("""package qago82
+
+          /*
+          int mul_c(int a, int b) { return a * b; }
+          */
+          import "C"
+
+          func MulC(a, b int) int {
+          \treturn int(C.mul_c(C.int(a), C.int(b)))
+          }
+          """)
+          (p / "cgo_test.go").write_text("""package qago82
+
+          import (
+          \t"sync"
+          \t"testing"
+          )
+
+          func TestCgoAndRace(t *testing.T) {
+          \tif got := MulC(6, 7); got != 42 {
+          \t\tt.Fatalf("want 42, got %d", got)
+          \t}
+          \tvar mu sync.Mutex
+          \tsum := 0
+          \tvar wg sync.WaitGroup
+          \tfor i := 1; i <= 16; i++ {
+          \t\twg.Add(1)
+          \t\tgo func(n int) {
+          \t\t\tdefer wg.Done()
+          \t\t\tmu.Lock()
+          \t\t\tsum += n
+          \t\t\tmu.Unlock()
+          \t\t}(i)
+          \t}
+          \twg.Wait()
+          \tif sum != 136 {
+          \t\tt.Fatalf("want 136, got %d", sum)
+          \t}
+          }
+          """)
+          '
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          (cd /tmp/qa-go-82 && CGO_ENABLED=1 go test -v -race ./...)
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          rm -rf /tmp/qa-go-82
+          echo "GO_CGO_RACE_MS=$((END_MS - START_MS))"
+          echo "GO_CGO_RACE_OK=YES"
+          echo "HEAVY_82_ALL_OK=YES"
