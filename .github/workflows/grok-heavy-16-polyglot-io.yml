@@ -1,0 +1,95 @@
+name: grok-heavy-16-polyglot-io
+
+on:
+  workflow_dispatch:
+
+jobs:
+  polyglot-and-io:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check polyglot runtimes & CLI tools
+        run: |
+          echo "NCPU=$(sysctl -n hw.ncpu) MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))"
+          for tool in brew node npm yarn pnpm bun python3 pip3 ruby bundle java go rustc cargo flutter gh jq cmake ninja; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              VER=$("$tool" --version 2>&1 | head -n 1 || true)
+              echo "RT_OK $tool=$VER"
+            else
+              echo "RT_MISSING $tool"
+            fi
+          done
+
+      - name: Homebrew bottle install check (tree)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          brew install tree
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "BREW_INSTALL_MS=$((T1 - T0))"
+          tree --version | head -n 1
+
+      - name: Node/npm registry install + execution
+        run: |
+          set -euo pipefail
+          rm -rf qa-node
+          mkdir -p qa-node
+          cd qa-node
+          npm init -y >/dev/null
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          npm install zod@3.24.2 --no-audit --no-fund
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "NPM_INSTALL_MS=$((T1 - T0))"
+          node -e 'const { z } = require("zod"); const r = z.object({ ok: z.boolean() }).parse({ ok: true }); console.log("NODE_ZOD_OK=" + r.ok);'
+
+      - name: Python venv + pip wheel install
+        run: |
+          set -euo pipefail
+          rm -rf qa-py
+          mkdir -p qa-py
+          cd qa-py
+          python3 -m venv .venv
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          .venv/bin/pip install --quiet --no-input packaging
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "PIP_INSTALL_MS=$((T1 - T0))"
+          .venv/bin/python -c 'from packaging.version import Version; print("PY_PKG_OK=" + str(Version("2.0") > Version("1.9")))'
+
+      - name: Disk I/O benchmark (workspace sticky vs /tmp local, 256MB)
+        run: |
+          set -euo pipefail
+          echo "--- WORKSPACE (sticky) 256MB write ---"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          dd if=/dev/zero of=./io_bench_256m.bin bs=1m count=256 2>&1
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "STICKY_WRITE_256M_MS=$((T1 - T0))"
+
+          echo "--- WORKSPACE (sticky) 256MB read ---"
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          dd if=./io_bench_256m.bin of=/dev/null bs=1m 2>&1
+          T3=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "STICKY_READ_256M_MS=$((T3 - T2))"
+          rm -f ./io_bench_256m.bin
+
+          echo "--- /tmp (local) 256MB write ---"
+          T4=$(python3 -c 'import time; print(int(time.time()*1000))')
+          dd if=/dev/zero of=/tmp/io_bench_256m.bin bs=1m count=256 2>&1
+          T5=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "TMP_WRITE_256M_MS=$((T5 - T4))"
+
+          echo "--- /tmp (local) 256MB read ---"
+          T6=$(python3 -c 'import time; print(int(time.time()*1000))')
+          dd if=/tmp/io_bench_256m.bin of=/dev/null bs=1m 2>&1
+          T7=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "TMP_READ_256M_MS=$((T7 - T6))"
+          rm -f /tmp/io_bench_256m.bin
+
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -rf qa-node qa-py ./io_bench_256m.bin /tmp/io_bench_256m.bin
