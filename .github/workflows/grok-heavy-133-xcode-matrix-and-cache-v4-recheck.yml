@@ -1,0 +1,66 @@
+name: grok-heavy-133-xcode-matrix-and-cache-v4-recheck
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-xcode-matrix:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        xcode:
+          - Xcode_26.5
+          - Xcode_27.2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run SwiftPM build and parallel tests on selected Xcode
+        run: |
+          set -eu
+          APP_DIR="/Applications/${{ matrix.xcode }}.app/Contents/Developer"
+          echo "REQUESTED_XCODE=${{ matrix.xcode }}"
+          test -d "$APP_DIR"
+          export DEVELOPER_DIR="$APP_DIR"
+          XVER=$(xcodebuild -version | tr '\n' ' ')
+          echo "ACTUAL_XCODE=$XVER"
+          SVER=$(swift --version | awk 'NR==1')
+          echo "ACTUAL_SWIFT=$SVER"
+
+          T0=$(date +%s)
+          swift test --parallel >/tmp/heavy133_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_133_MATRIX_OK=YES"
+
+  cache-v4-and-workspace-probe:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Probe workspace paths and prepare cache payload
+        run: |
+          set -eu
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          echo "PWD_ENV=$PWD"
+          echo "PWD_REALPATH=$(pwd -P)"
+          mkdir -p .heavy133_cache_ws
+          echo "heavy-133-cache-payload-$(date +%s)" > .heavy133_cache_ws/token.txt
+
+      - name: Test actions cache v4 on workspace path
+        id: cache-ws
+        uses: actions/cache@v4
+        with:
+          path: .heavy133_cache_ws
+          key: heavy-133-ws-${{ github.run_id }}
+
+      - name: Record summary marker
+        run: |
+          set -eu
+          echo "CACHE_HIT=${{ steps.cache-ws.outputs.cache-hit }}"
+          echo "heavy-133 cache probe run ${{ github.run_id }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_133_CACHE_PROBE_OK=YES"
