@@ -1,0 +1,79 @@
+name: grok-heavy-185-3way-tsan-cache-recheck-and-cmake
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-tsan-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift test with ThreadSanitizer
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize=thread
+          T1=$(date +%s)
+          printf '%s\n' "TSAN_TEST_SEC=$((T1 - T0))"
+          printf '%s\n' "HEAVY_185_TSAN_OK=YES"
+
+  actions-cache-v4-recheck:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore or save workspace cache with actions cache v4
+        uses: actions/cache@v4
+        with:
+          path: .h185_cache
+          key: h185-cache-${{ github.run_id }}
+
+      - name: Populate workspace cache and audit workspace realpath
+        run: |
+          set -euo pipefail
+          printf '%s\n' "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          printf '%s\n' "PWD_P=$(pwd -P)"
+          mkdir -p .h185_cache
+          printf '%s\n' "h185-cache-payload-$(date +%s)" > .h185_cache/payload.txt
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "CACHE_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "HEAVY_185_CACHE_STEP_OK=YES"
+
+  cmake-ninja-cpp20-and-tar-verify:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Build CMake Ninja C++20 binary and verify 32MiB tar roundtrip
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h185_cmake /tmp/h185_32m.bin /tmp/h185_32m.tar.gz /tmp/h185_untar
+          mkdir -p /tmp/h185_cmake/src /tmp/h185_cmake/build /tmp/h185_untar
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(h185 CXX)' 'set(CMAKE_CXX_STANDARD 20)' 'add_executable(h185 src/main.cpp)' > /tmp/h185_cmake/CMakeLists.txt
+          printf '%s\n' '#include <iostream>' '#include <vector>' 'int main(){std::vector<int> v={1,2,3,4,5}; int p=1; for(int x:v) p*=x; std::cout << p << "\n"; return 0;}' > /tmp/h185_cmake/src/main.cpp
+          T0=$(date +%s)
+          cmake -S /tmp/h185_cmake -B /tmp/h185_cmake/build -G Ninja >/dev/null
+          cmake --build /tmp/h185_cmake/build >/dev/null
+          T1=$(date +%s)
+          CMAKE_OUT=$(/tmp/h185_cmake/build/h185)
+          printf '%s\n' "CMAKE_SEC=$((T1 - T0))"
+          printf '%s\n' "CMAKE_OUT=$CMAKE_OUT"
+          test "$CMAKE_OUT" = "120"
+          T2=$(date +%s)
+          dd if=/dev/urandom of=/tmp/h185_32m.bin bs=1048576 count=32 status=none
+          ORIG_SHA=$(shasum -a 256 /tmp/h185_32m.bin | awk '{print $1}')
+          tar -czf /tmp/h185_32m.tar.gz -C /tmp h185_32m.bin
+          tar -xzf /tmp/h185_32m.tar.gz -C /tmp/h185_untar
+          UNTAR_SHA=$(shasum -a 256 /tmp/h185_untar/h185_32m.bin | awk '{print $1}')
+          T3=$(date +%s)
+          printf '%s\n' "TAR_32M_SEC=$((T3 - T2))"
+          printf '%s\n' "ORIG_SHA=$ORIG_SHA"
+          printf '%s\n' "UNTAR_SHA=$UNTAR_SHA"
+          test "$ORIG_SHA" = "$UNTAR_SHA"
+          printf '%s\n' "HEAVY_185_CMAKE_TAR_OK=YES"
