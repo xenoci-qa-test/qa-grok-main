@@ -1,0 +1,87 @@
+name: grok-heavy-109-symbolgraph-sdk-and-crypto-gitlfs-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-symbolgraph-and-xcrun-stderr:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract QACore symbolgraph with SDK and measure xcrun stderr
+        run: |
+          set -eu
+          mkdir -p /tmp/qa109-sg
+          SDK_PATH=$(xcrun --show-sdk-path 2>/tmp/qa109-sg/xcrun.err)
+          echo "SDK_PATH=$SDK_PATH"
+          echo "XCRUN_STDERR_BYTES=$(stat -f%z /tmp/qa109-sg/xcrun.err)"
+          if [ -s /tmp/qa109-sg/xcrun.err ]; then
+            echo "XCRUN_STDERR_TEXT=$(tr '\n' ' ' < /tmp/qa109-sg/xcrun.err)"
+          fi
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_BUILD_1_MS=$((E1 - S1))"
+
+          S2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build
+          E2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_BUILD_2_MS=$((E2 - S2))"
+
+          BIN_DIR=$(swift build --show-bin-path)
+          xcrun swift-symbolgraph-extract \
+            -module-name QACore \
+            -target arm64-apple-macosx15.0 \
+            -sdk "$SDK_PATH" \
+            -I "$BIN_DIR" \
+            -output-dir /tmp/qa109-sg
+          SG_COUNT=$(find /tmp/qa109-sg -name "*.symbols.json" | wc -l | tr -d ' ')
+          echo "SYMBOLGRAPH_FILES=$SG_COUNT"
+          test "$SG_COUNT" -ge 1
+          echo "HEAVY_109_SYMBOLGRAPH_OK=YES"
+
+  crypto-gitlfs-and-cli-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit git-lfs SSH signing OpenSSL GPG and core CLIs
+        run: |
+          set -eu
+          mkdir -p /tmp/qa109-sec
+          echo "OPENSSL_VER=$(openssl version)"
+          for tool in git-lfs gpg jq yq rg fd rsync curl wget 7z zstd xz; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "CLI_${tool}=FOUND ($(command -v "$tool"))"
+            else
+              echo "CLI_${tool}=MISSING"
+            fi
+          done
+
+          if command -v git-lfs >/dev/null 2>&1; then
+            echo "GIT_LFS_VER=$(git lfs version)"
+          fi
+
+          ssh-keygen -t ed25519 -N "" -C "qa@xenoci" -f /tmp/qa109-sec/id_ed25519 >/dev/null
+          printf 'qa109-signed-payload\n' > /tmp/qa109-sec/msg.txt
+          ssh-keygen -Y sign -f /tmp/qa109-sec/id_ed25519 -n qa109 /tmp/qa109-sec/msg.txt >/dev/null 2>&1
+          printf 'qa@xenoci %s\n' "$(cat /tmp/qa109-sec/id_ed25519.pub)" > /tmp/qa109-sec/allowed_signers
+          ssh-keygen -Y verify -f /tmp/qa109-sec/allowed_signers -I qa@xenoci -n qa109 -s /tmp/qa109-sec/msg.txt.sig < /tmp/qa109-sec/msg.txt
+          echo "SSH_SIGN_VERIFY_OK=YES"
+
+          openssl ecparam -name prime256v1 -genkey -noout -out /tmp/qa109-sec/ec.key
+          openssl pkey -in /tmp/qa109-sec/ec.key -pubout -out /tmp/qa109-sec/ec.pub
+          openssl dgst -sha256 -sign /tmp/qa109-sec/ec.key -out /tmp/qa109-sec/ec.sig /tmp/qa109-sec/msg.txt
+          openssl dgst -sha256 -verify /tmp/qa109-sec/ec.pub -signature /tmp/qa109-sec/ec.sig /tmp/qa109-sec/msg.txt
+          echo "OPENSSL_ECDSA_OK=YES"
+
+          git bundle create /tmp/qa109-sec/repo.bundle HEAD
+          git bundle verify /tmp/qa109-sec/repo.bundle >/dev/null
+          echo "GIT_BUNDLE_BYTES=$(stat -f%z /tmp/qa109-sec/repo.bundle)"
+          echo "HEAVY_109_SEC_CLI_OK=YES"
