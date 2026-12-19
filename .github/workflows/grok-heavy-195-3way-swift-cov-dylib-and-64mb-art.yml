@@ -1,0 +1,117 @@
+name: grok-heavy-195-3way-swift-cov-dylib-and-64mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-coverage-llvm-export:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift test with coverage and export summary percent
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --enable-code-coverage
+          T1=$(date +%s)
+          PROFDATA=$(find -L .build -name default.profdata -type f | awk 'NR==1{print}')
+          TEST_BIN=$(find -L .build -path '*.xctest/Contents/MacOS/*' -type f | awk 'NR==1{print}')
+          test -f "$PROFDATA"
+          test -f "$TEST_BIN"
+          COV_PCT=$(xcrun llvm-cov export -summary-only "$TEST_BIN" -instr-profile="$PROFDATA" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(round(d["data"][0]["totals"]["lines"]["percent"], 2))')
+          printf '%s\n' "COV_TEST_SEC=$((T1 - T0))"
+          printf '%s\n' "COV_PCT=$COV_PCT"
+          printf '%s\n' "HEAVY_195_COV_OK=YES"
+
+  cmake-ninja-shared-dylib:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Build and run C++20 shared dylib with CMake and Ninja
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h195-cmake
+          mkdir -p /tmp/h195-cmake/src
+          printf '%s\n' \
+            'cmake_minimum_required(VERSION 3.20)' \
+            'project(h195_dylib LANGUAGES CXX)' \
+            'set(CMAKE_CXX_STANDARD 20)' \
+            'add_library(qalib SHARED lib.cpp)' \
+            'add_executable(qaapp main.cpp)' \
+            'target_link_libraries(qaapp PRIVATE qalib)' > /tmp/h195-cmake/src/CMakeLists.txt
+
+          printf '%s\n' \
+            'int qa_compute(int x) { return x * 2 + 26; }' > /tmp/h195-cmake/src/lib.cpp
+
+          printf '%s\n' \
+            '#include <iostream>' \
+            'int qa_compute(int x);' \
+            'int main() { std::cout << "DYLIB_OUT=" << qa_compute(1000) << "\n"; return 0; }' > /tmp/h195-cmake/src/main.cpp
+
+          T0=$(date +%s)
+          cmake -S /tmp/h195-cmake/src -B /tmp/h195-cmake/build -G Ninja
+          cmake --build /tmp/h195-cmake/build
+          T1=$(date +%s)
+
+          otool -L /tmp/h195-cmake/build/qaapp | grep -q libqalib
+          OUT=$(/tmp/h195-cmake/build/qaapp)
+          printf '%s\n' "CMAKE_DYLIB_SEC=$((T1 - T0))"
+          printf '%s\n' "$OUT"
+          test "$OUT" = "DYLIB_OUT=2026"
+          printf '%s\n' "HEAVY_195_DYLIB_OK=YES"
+
+  artifact-64mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.gen.outputs.sha256 }}
+    steps:
+      - name: Generate 64MiB payload and checksum
+        id: gen
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h195-art
+          dd if=/dev/urandom of=/tmp/h195-art/payload64.bin bs=1048576 count=64 status=none
+          SHA=$(shasum -a 256 /tmp/h195-art/payload64.bin | awk '{print $1}')
+          BYTES=$(stat -f %z /tmp/h195-art/payload64.bin)
+          printf '%s\n' "UP_BYTES=$BYTES"
+          printf '%s\n' "UP_SHA=$SHA"
+          printf '%s\n' "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 64MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h195-payload-64mb
+          path: /tmp/h195-art/payload64.bin
+          retention-days: 1
+
+  artifact-64mb-verify:
+    runs-on: xenobox-macos-latest
+    needs: artifact-64mb-upload
+    timeout-minutes: 15
+    steps:
+      - name: Download 64MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h195-payload-64mb
+          path: /tmp/h195-dl
+
+      - name: Verify downloaded 64MiB SHA256
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.artifact-64mb-upload.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f %z /tmp/h195-dl/payload64.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h195-dl/payload64.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=$DL_BYTES"
+          printf '%s\n' "EXPECTED_SHA=$EXPECTED_SHA"
+          printf '%s\n' "DL_SHA=$DL_SHA"
+          test "$DL_SHA" = "$EXPECTED_SHA"
+          printf '%s\n' "HEAVY_195_ART64_OK=YES"
