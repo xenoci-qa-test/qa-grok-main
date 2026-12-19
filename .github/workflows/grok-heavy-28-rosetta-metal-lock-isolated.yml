@@ -1,0 +1,146 @@
+name: grok-heavy-28-rosetta-metal-lock-isolated
+
+on:
+  workflow_dispatch:
+
+jobs:
+  vm-capabilities-and-locking-v2:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Check Rosetta 2 (arch -x86_64) & Metal GPU device
+        run: |
+          set -euo pipefail
+          if arch -x86_64 /usr/bin/uname -m 2>/tmp/rosetta.err; then
+            echo "ROSETTA2_OK=YES"
+          else
+            echo "ROSETTA2_OK=NO ERR=$(tr '\n' ' ' < /tmp/rosetta.err)"
+          fi
+
+          swift - <<'SWIFT'
+          import Metal
+          if let dev = MTLCreateSystemDefaultDevice() {
+              print("METAL_OK=YES NAME=\(dev.name) LOW_POWER=\(dev.isLowPower) UNIFIED=\(dev.hasUnifiedMemory)")
+          } else {
+              print("METAL_OK=NO DEVICE=nil")
+          }
+          SWIFT
+
+          sw_vers
+
+      - name: Audit Git LFS & common CI tools
+        run: |
+          set -euo pipefail
+          for tool in git-lfs gh jq yq sqlite3 ruby bundle java gradle go docker colima podman cmake ninja ffmpeg magick; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              VER="$("$tool" --version 2>&1 | head -n 1 || true)"
+              echo "TOOL_${tool}=FOUND (${VER})"
+            else
+              echo "TOOL_${tool}=MISSING"
+            fi
+          done
+
+      - name: Isolated POSIX flock & SQLite WAL concurrent stress (/tmp vs .xenoci-disk)
+        run: |
+          set -euo pipefail
+          WS_REAL="$(python3 -c 'import os; print(os.path.realpath(os.environ["GITHUB_WORKSPACE"]))')"
+          echo "WS_REAL=${WS_REAL}"
+
+          cat > /tmp/qa28_worker.py <<'PY'
+          import fcntl, sqlite3, sys
+
+          mode = sys.argv[1]
+          target = sys.argv[2]
+          wid = int(sys.argv[3])
+          count = int(sys.argv[4])
+
+          if mode == "flock":
+              for _ in range(count):
+                  with open(target, "a+") as f:
+                      fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                      f.write(f"{wid}\n")
+                      f.flush()
+                      fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+          elif mode == "sqlite":
+              conn = sqlite3.connect(target, timeout=20.0)
+              conn.execute("PRAGMA journal_mode=WAL;")
+              conn.execute("PRAGMA synchronous=NORMAL;")
+              for i in range(count):
+                  conn.execute("INSERT INTO events(wid, seq, payload) VALUES (?, ?, ?)", (wid, i, "v" * 256))
+              conn.commit()
+              conn.close()
+          PY
+
+          python3 -u - <<'PY'
+          import os, shutil, sqlite3, subprocess, sys, tempfile, time
+
+          def run_parallel(mode, target, n_procs, count, timeout_s=30):
+              t0 = time.monotonic()
+              procs = [
+                  subprocess.Popen(
+                      [sys.executable, "/tmp/qa28_worker.py", mode, target, str(w), str(count)],
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE,
+                      text=True,
+                  )
+                  for w in range(n_procs)
+              ]
+              errs = []
+              for w, p in enumerate(procs):
+                  try:
+                      out, err = p.communicate(timeout=timeout_s)
+                      if p.returncode != 0:
+                          errs.append(f"w{w}:rc={p.returncode}:{(err or out).strip()[:200]}")
+                  except subprocess.TimeoutExpired:
+                      p.kill()
+                      p.communicate()
+                      errs.append(f"w{w}:TIMEOUT_{timeout_s}s")
+              ms = int((time.monotonic() - t0) * 1000)
+              return ms, errs
+
+          def run_suite(label, base_dir):
+              os.makedirs(base_dir, exist_ok=True)
+              lock_path = os.path.join(base_dir, "stress.lock")
+              db_path = os.path.join(base_dir, "stress.db")
+
+              flock_ms, flock_errs = run_parallel("flock", lock_path, 6, 100, timeout_s=30)
+              flock_lines = sum(1 for _ in open(lock_path)) if os.path.exists(lock_path) else 0
+
+              conn = sqlite3.connect(db_path, timeout=20.0)
+              conn.execute("PRAGMA journal_mode=WAL;")
+              conn.execute("CREATE TABLE events(id INTEGER PRIMARY KEY, wid INT, seq INT, payload TEXT);")
+              conn.commit()
+              conn.close()
+
+              sql_ms, sql_errs = run_parallel("sqlite", db_path, 6, 200, timeout_s=30)
+              conn = sqlite3.connect(db_path)
+              total_rows = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+              conn.close()
+
+              print(
+                  f"LOCK_SUITE_{label}: "
+                  f"FLOCK_MS={flock_ms} FLOCK_LINES={flock_lines}/600 FLOCK_ERRS={len(flock_errs)} "
+                  f"SQLITE_WAL_MS={sql_ms} ROWS={total_rows}/1200 SQL_ERRS={len(sql_errs)}",
+                  flush=True,
+              )
+              if flock_errs:
+                  print(f"FLOCK_ERR_SAMPLE_{label}={flock_errs[:3]}", flush=True)
+              if sql_errs:
+                  print(f"SQL_ERR_SAMPLE_{label}={sql_errs[:3]}", flush=True)
+              return len(flock_errs) == 0 and len(sql_errs) == 0 and flock_lines == 600 and total_rows == 1200
+
+          tmp_dir = tempfile.mkdtemp(prefix="qa28-tmp-")
+          ws_dir = os.path.join(os.environ["GITHUB_WORKSPACE"], ".qa28-lock-test")
+          try:
+              ok_tmp = run_suite("TMP", tmp_dir)
+              ok_ws = run_suite("WORKSPACE", ws_dir)
+              print(f"LOCK_ALL_OK={'YES' if (ok_tmp and ok_ws) else 'NO'}", flush=True)
+              assert ok_tmp, "TMP lock suite failed"
+              assert ok_ws, "WORKSPACE (.xenoci-disk) lock suite failed"
+          finally:
+              shutil.rmtree(tmp_dir, ignore_errors=True)
+              shutil.rmtree(ws_dir, ignore_errors=True)
+          PY
