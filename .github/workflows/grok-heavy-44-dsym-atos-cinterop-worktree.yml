@@ -1,0 +1,150 @@
+name: grok-heavy-44-dsym-atos-cinterop-worktree
+
+on:
+  workflow_dispatch:
+
+jobs:
+  dsym-atos-cinterop-worktree:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check metal CLI execution, build SwiftPM C-interop package, and run swift-format
+        run: |
+          set -euo pipefail
+          if xcrun -sdk macosx metal --version 2>&1; then
+            echo "METAL_CLI_EXEC=OK"
+          else
+            echo "METAL_CLI_EXEC=MISSING"
+          fi
+
+          rm -rf /tmp/qa44-cinterop
+          mkdir -p /tmp/qa44-cinterop/Sources/CFastMath/include \
+                   /tmp/qa44-cinterop/Sources/SwiftBridge \
+                   /tmp/qa44-cinterop/Tests/SwiftBridgeTests
+
+          cat <<'EOF' > /tmp/qa44-cinterop/Package.swift
+          // swift-tools-version: 6.0
+          import PackageDescription
+
+          let package = Package(
+            name: "QA44CInterop",
+            platforms: [.macOS(.v14)],
+            products: [.library(name: "SwiftBridge", targets: ["SwiftBridge"])],
+            targets: [
+              .target(name: "CFastMath", publicHeadersPath: "include"),
+              .target(name: "SwiftBridge", dependencies: ["CFastMath"]),
+              .testTarget(name: "SwiftBridgeTests", dependencies: ["SwiftBridge"]),
+            ]
+          )
+          EOF
+
+          cat <<'EOF' > /tmp/qa44-cinterop/Sources/CFastMath/include/fastmath.h
+          #ifndef FASTMATH_H
+          #define FASTMATH_H
+          #include <stdint.h>
+          int64_t fast_dot(const int32_t *a, const int32_t *b, int32_t n);
+          #endif
+          EOF
+
+          cat <<'EOF' > /tmp/qa44-cinterop/Sources/CFastMath/fastmath.c
+          #include "fastmath.h"
+          int64_t fast_dot(const int32_t *a, const int32_t *b, int32_t n) {
+            int64_t acc = 0;
+            for (int32_t i = 0; i < n; i++) {
+              acc += (int64_t)a[i] * (int64_t)b[i];
+            }
+            return acc;
+          }
+          EOF
+
+          cat <<'EOF' > /tmp/qa44-cinterop/Sources/SwiftBridge/Bridge.swift
+          import CFastMath
+
+          public func dotProduct(_ a: [Int32], _ b: [Int32]) -> Int64 {
+            precondition(a.count == b.count)
+            return a.withUnsafeBufferPointer { pa in
+              b.withUnsafeBufferPointer { pb in
+                fast_dot(pa.baseAddress, pb.baseAddress, Int32(a.count))
+              }
+            }
+          }
+          EOF
+
+          cat <<'EOF' > /tmp/qa44-cinterop/Tests/SwiftBridgeTests/BridgeTests.swift
+          import SwiftBridge
+          import Testing
+
+          @Test func testDotProduct() {
+            #expect(dotProduct([1, 2, 3, 4], [10, 20, 30, 40]) == 300)
+          }
+          EOF
+
+          cd /tmp/qa44-cinterop
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "CINTEROP_TEST_MS=$((T1 - T0))"
+
+          xcrun swift-format format --in-place Sources/SwiftBridge/Bridge.swift
+          xcrun swift-format lint --strict Sources/SwiftBridge/Bridge.swift
+          echo "SWIFT_FORMAT_OK=YES"
+
+      - name: Generate dSYM, verify dwarfdump UUID, strip, symbolicate with atos, and patch RPATH
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa44-sym
+          mkdir -p /tmp/qa44-sym
+          cat <<'EOF' > /tmp/qa44-sym/sym.swift
+          import Foundation
+          @inline(never)
+          func targetCrashSite(_ x: Int) -> Int {
+            return x * 42 + 7
+          }
+          print("RES=\(targetCrashSite(10))")
+          EOF
+
+          swiftc -O -g /tmp/qa44-sym/sym.swift -o /tmp/qa44-sym/symbin
+          dsymutil /tmp/qa44-sym/symbin -o /tmp/qa44-sym/symbin.dSYM
+
+          BIN_UUID="$(dwarfdump --uuid /tmp/qa44-sym/symbin | awk '{print $2}')"
+          DSYM_UUID="$(dwarfdump --uuid /tmp/qa44-sym/symbin.dSYM | awk '{print $2}')"
+          echo "BIN_UUID=$BIN_UUID"
+          echo "DSYM_UUID=$DSYM_UUID"
+          test "$BIN_UUID" = "$DSYM_UUID"
+
+          FUNC_ADDR="$(nm /tmp/qa44-sym/symbin | grep targetCrashSite | head -n 1 | awk '{print "0x"$1}')"
+          echo "FUNC_ADDR=$FUNC_ADDR"
+          strip -x /tmp/qa44-sym/symbin
+
+          ATOS_OUT="$(atos -arch arm64 -o /tmp/qa44-sym/symbin.dSYM/Contents/Resources/DWARF/symbin "$FUNC_ADDR")"
+          echo "ATOS_OUT=$ATOS_OUT"
+          echo "$ATOS_OUT" | grep -q "targetCrashSite"
+
+          install_name_tool -add_rpath "@executable_path/Frameworks" /tmp/qa44-sym/symbin
+          codesign --force --sign - /tmp/qa44-sym/symbin
+          otool -l /tmp/qa44-sym/symbin | grep -A2 LC_RPATH | grep -q "@executable_path/Frameworks"
+          /tmp/qa44-sym/symbin | grep -q "RES=427"
+          echo "DSYM_ATOS_RPATH_OK=YES"
+
+      - name: Test git worktree inside .xenoci-disk workspace
+        run: |
+          set -euo pipefail
+          WT_DIR="$GITHUB_WORKSPACE/.qa44-worktree-tmp"
+          rm -rf "$WT_DIR"
+          git worktree add --detach "$WT_DIR" HEAD
+          cd "$WT_DIR"
+          git config user.name "QA Bot"
+          git config user.email "qa@example.com"
+          echo "worktree probe" > qa44-probe.txt
+          git add qa44-probe.txt
+          git commit -m "qa44 worktree probe"
+          WT_SHA="$(git rev-parse --short HEAD)"
+          echo "WORKTREE_COMMIT_SHA=$WT_SHA"
+          cd "$GITHUB_WORKSPACE"
+          git worktree remove --force "$WT_DIR"
+          git worktree prune
+          echo "GIT_WORKTREE_OK=YES"
