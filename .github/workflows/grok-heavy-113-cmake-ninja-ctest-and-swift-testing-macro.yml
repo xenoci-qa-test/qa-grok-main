@@ -1,0 +1,75 @@
+name: grok-heavy-113-cmake-ninja-ctest-and-swift-testing-macro
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cmake-ninja-ctest-thinlto:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Build and test C++20 shared library with CMake Ninja CTest and ThinLTO
+        run: |
+          set -eu
+          echo "CMAKE_VER=$(cmake --version | head -n 1)"
+          echo "NINJA_VER=$(ninja --version)"
+          rm -rf /tmp/qa113-cm
+          mkdir -p /tmp/qa113-cm/src /tmp/qa113-cm/build
+
+          printf '%s\n' \
+            'cmake_minimum_required(VERSION 3.20)' \
+            'project(qa113 LANGUAGES CXX)' \
+            'set(CMAKE_CXX_STANDARD 20)' \
+            'enable_testing()' \
+            'add_library(qalib SHARED lib.cpp)' \
+            'target_compile_options(qalib PRIVATE -O2 -flto=thin)' \
+            'target_link_options(qalib PRIVATE -flto=thin)' \
+            'add_executable(qatest test_main.cpp)' \
+            'target_link_libraries(qatest PRIVATE qalib)' \
+            'target_compile_options(qatest PRIVATE -O2 -flto=thin)' \
+            'target_link_options(qatest PRIVATE -flto=thin)' \
+            'add_test(NAME qalib_unit COMMAND qatest)' \
+            > /tmp/qa113-cm/src/CMakeLists.txt
+
+          printf 'int qa_compute(int x) { return x * 6 + 6; }\n' > /tmp/qa113-cm/src/lib.cpp
+          printf '#include <iostream>\nint qa_compute(int x);\nint main(){ int v = qa_compute(6); std::cout << "CMAKE_RES=" << v << "\\n"; return v == 42 ? 0 : 1; }\n' > /tmp/qa113-cm/src/test_main.cpp
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cmake -S /tmp/qa113-cm/src -B /tmp/qa113-cm/build -G Ninja
+          cmake --build /tmp/qa113-cm/build
+          ctest --test-dir /tmp/qa113-cm/build --output-on-failure
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "CMAKE_NINJA_CTEST_MS=$((E1 - S1))"
+          otool -L /tmp/qa113-cm/build/qatest | head -n 5
+          echo "HEAVY_113_CMAKE_OK=YES"
+
+  swift-testing-macro-and-xcode-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Run Swift Testing macro tests and audit Xcode installations
+        run: |
+          set -eu
+          echo "XCODE_SELECT=$(xcode-select -p)"
+          echo "XCODE_APPS_COUNT=$(ls -d /Applications/Xcode*.app 2>/dev/null | wc -l | tr -d ' ')"
+          rm -rf /tmp/qa113-st
+          mkdir -p /tmp/qa113-st
+          cd /tmp/qa113-st
+          swift package init --type library --name QA113ST
+          printf '%s\n' \
+            'import Testing' \
+            '@Suite("QA113") struct QA113Suite {' \
+            '    @Test func arithmetic() {' \
+            '        #expect(6 * 7 == 42)' \
+            '    }' \
+            '    @Test(arguments: [1, 2, 3, 4]) func squares(n: Int) {' \
+            '        #expect(n * n >= n)' \
+            '    }' \
+            '}' \
+            > Tests/QA113STTests/QA113STTests.swift
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_TESTING_MS=$((E1 - S1))"
+          echo "HEAVY_113_SWIFT_TESTING_OK=YES"
