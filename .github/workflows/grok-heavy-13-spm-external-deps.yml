@@ -1,0 +1,72 @@
+name: grok-heavy-13-spm-external-deps
+
+on:
+  workflow_dispatch:
+
+jobs:
+  spm-external-fetch-and-build:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect SwiftPM cache before resolve
+        run: |
+          set -euo pipefail
+          ls -la "$HOME/Library/Caches" | grep -i swiftpm || true
+          du -sh "$HOME/Library/Caches/org.swift.swiftpm" 2>/dev/null || echo "SWIFTPM_CACHE_BEFORE=NONE"
+          if [ -f "$HOME/Library/Caches/org.swift.swiftpm/grok-heavy-13-marker.txt" ]; then
+            echo "SWIFTPM_STICKY=HIT ($(cat "$HOME/Library/Caches/org.swift.swiftpm/grok-heavy-13-marker.txt"))"
+          else
+            echo "SWIFTPM_STICKY=MISS"
+          fi
+      - name: Create package with external dependency apple/swift-log and test
+        run: |
+          set -euo pipefail
+          rm -rf ext-demo
+          mkdir -p ext-demo/Sources/ExtDemo ext-demo/Tests/ExtDemoTests
+          cat <<'EOF' > ext-demo/Package.swift
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(
+              name: "ExtDemo",
+              platforms: [.macOS(.v13)],
+              dependencies: [
+                  .package(url: "https://github.com/apple/swift-log.git", exact: "1.6.2")
+              ],
+              targets: [
+                  .target(
+                      name: "ExtDemo",
+                      dependencies: [.product(name: "Logging", package: "swift-log")]
+                  ),
+                  .testTarget(name: "ExtDemoTests", dependencies: ["ExtDemo"])
+              ]
+          )
+          EOF
+          cat <<'EOF' > ext-demo/Sources/ExtDemo/ExtDemo.swift
+          import Logging
+          public func makeGreeting(_ name: String) -> String {
+              let logger = Logger(label: "com.xenoci.extdemo")
+              logger.info("greeting \(name)")
+              return "Hello, \(name)"
+          }
+          EOF
+          cat <<'EOF' > ext-demo/Tests/ExtDemoTests/ExtDemoTests.swift
+          import XCTest
+          @testable import ExtDemo
+          final class ExtDemoTests: XCTestCase {
+              func testGreeting() {
+                  XCTAssertEqual(makeGreeting("XenoBox"), "Hello, XenoBox")
+              }
+          }
+          EOF
+          cd ext-demo
+          t0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift package resolve
+          t1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          t2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SPM_RESOLVE_MS=$((t1 - t0))"
+          echo "SPM_TEST_MS=$((t2 - t1))"
+          mkdir -p "$HOME/Library/Caches/org.swift.swiftpm"
+          echo "run=${GITHUB_RUN_ID} utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$HOME/Library/Caches/org.swift.swiftpm/grok-heavy-13-marker.txt"
+          du -sh "$HOME/Library/Caches/org.swift.swiftpm" 2>/dev/null || true
