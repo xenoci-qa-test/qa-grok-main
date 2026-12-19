@@ -1,0 +1,25 @@
+name: grok-heavy-12-concurrency-cancel
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: grok-heavy-12-cancel-group
+  cancel-in-progress: true
+
+jobs:
+  long-build-cancelable:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run build and hold 90s for concurrency cancel test
+        run: |
+          set -euo pipefail
+          echo "RUN_ID=${GITHUB_RUN_ID} START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          swift test
+          for i in $(seq 1 18); do
+            echo "TICK_${i}=$(date -u +%H:%M:%SZ)"
+            sleep 5
+          done
+          echo "COMPLETED_NORMALLY=YES"
