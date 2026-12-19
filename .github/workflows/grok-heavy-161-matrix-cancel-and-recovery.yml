@@ -1,0 +1,59 @@
+name: grok-heavy-161-matrix-cancel-and-recovery
+
+on:
+  workflow_dispatch:
+
+jobs:
+  matrix-parallel-and-cancel:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        role: [fast-pass, intentional-fail, slow-cancel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute matrix role workload
+        run: |
+          set -euo pipefail
+          ROLE="${{ matrix.role }}"
+          echo "MATRIX_ROLE=$ROLE"
+          if [ "$ROLE" = "fast-pass" ]; then
+            T0=$(date +%s)
+            swift build
+            T1=$(date +%s)
+            echo "FAST_PASS_BUILD_SEC=$((T1 - T0))"
+            echo "FAST_PASS_OK=YES"
+          elif [ "$ROLE" = "intentional-fail" ]; then
+            swift build
+            sleep 10
+            echo "INTENTIONAL_FAIL_TRIGGERED=YES"
+            exit 1
+          else
+            echo "SLOW_CANCEL_STARTED=YES"
+            for i in $(seq 1 36); do
+              echo "SLOW_TICK=$i"
+              sleep 5
+            done
+          fi
+
+  recovery-after-cancel:
+    needs: matrix-parallel-and-cancel
+    if: always()
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify matrix failure and run clean Swift recovery
+        run: |
+          set -euo pipefail
+          echo "MATRIX_RESULT=${{ needs.matrix-parallel-and-cancel.result }}"
+          T0=$(date +%s)
+          swift build -c release
+          T1=$(date +%s)
+          echo "RECOVERY_BUILD_SEC=$((T1 - T0))"
+          T2=$(date +%s)
+          swift test --parallel --num-workers 4
+          T3=$(date +%s)
+          echo "RECOVERY_TEST_SEC=$((T3 - T2))"
+          echo "HEAVY_161_RECOVERY_OK=YES"
