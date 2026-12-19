@@ -1,0 +1,100 @@
+name: grok-heavy-31-universal-swift-xctrace-dist
+
+on:
+  workflow_dispatch:
+
+jobs:
+  universal-xctrace-dist:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Universal SwiftPM build (arm64 + x86_64) & dual-arch execution
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa31-univ
+          mkdir -p /tmp/qa31-univ/Sources/UnivCLI
+          cat <<'EOF' > /tmp/qa31-univ/Package.swift
+          // swift-tools-version: 6.0
+          import PackageDescription
+
+          let package = Package(
+              name: "UnivCLI",
+              platforms: [.macOS(.v14)],
+              targets: [.executableTarget(name: "UnivCLI")]
+          )
+          EOF
+          cat <<'EOF' > /tmp/qa31-univ/Sources/UnivCLI/main.swift
+          import Foundation
+          #if arch(arm64)
+          let archName = "arm64"
+          #elseif arch(x86_64)
+          let archName = "x86_64"
+          #else
+          let archName = "other"
+          #endif
+          var sum: UInt64 = 0
+          for i in UInt64(1)...UInt64(200_000) {
+              sum &+= (i &* 31) ^ (i >> 3)
+          }
+          print("UNIV_ARCH=\(archName) CHECKSUM=\(sum)")
+          EOF
+
+          cd /tmp/qa31-univ
+          T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          swift build -c release --arch arm64 --arch x86_64
+          T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "UNIV_BUILD_MS=$((T1 - T0))"
+
+          BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/UnivCLI"
+          lipo -info "${BIN}"
+          OUT_ARM="$(arch -arm64 "${BIN}")"
+          OUT_X64="$(arch -x86_64 "${BIN}")"
+          echo "RUN_ARM=${OUT_ARM}"
+          echo "RUN_X64=${OUT_X64}"
+          echo "${OUT_ARM}" | grep -q "UNIV_ARCH=arm64"
+          echo "${OUT_X64}" | grep -q "UNIV_ARCH=x86_64"
+          echo "UNIVERSAL_DUAL_RUN_OK=YES"
+
+      - name: Audit container runtimes & Apple distribution CLIs
+        run: |
+          set -euo pipefail
+          for tool in docker colima lima podman orb container nerdctl; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "CONTAINER_${tool}=FOUND:$(command -v "$tool")"
+            else
+              echo "CONTAINER_${tool}=MISSING"
+            fi
+          done
+
+          echo "NOTARYTOOL=$(xcrun notarytool --version 2>&1 | head -n 1 || echo FAILED)"
+          echo "STAPLER=$(xcrun stapler --version 2>&1 | head -n 1 || echo FAILED)"
+          echo "ALTOOL=$(xcrun altool --version 2>&1 | head -n 1 || echo FAILED)"
+          echo "PRODUCTSIGN=$(command -v productsign || echo MISSING)"
+          echo "DIST_CLI_AUDIT_OK=YES"
+
+      - name: Probe xcrun xctrace on virtualized macOS runner
+        run: |
+          set -euo pipefail
+          xcrun xctrace version
+          TEMPLATES_COUNT="$(xcrun xctrace list templates 2>/dev/null | wc -l | tr -d ' ')"
+          echo "XCTRACE_TEMPLATES_LINES=${TEMPLATES_COUNT}"
+
+          rm -rf /tmp/qa31-trace.trace
+          T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          set +e
+          xcrun xctrace record \
+            --template "Time Profiler" \
+            --time-limit 2s \
+            --output /tmp/qa31-trace.trace \
+            --launch -- /bin/sleep 1 > /tmp/qa31-xctrace.log 2>&1
+          RC=$?
+          set -e
+          T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "XCTRACE_RC=${RC} XCTRACE_MS=$((T1 - T0))"
+          tail -n 20 /tmp/qa31-xctrace.log
+          if [ "${RC}" -eq 0 ] && [ -d /tmp/qa31-trace.trace ]; then
+            du -sh /tmp/qa31-trace.trace
+            echo "XCTRACE_RECORD_OK=YES"
+          else
+            echo "XCTRACE_RECORD_OK=NO"
+          fi
