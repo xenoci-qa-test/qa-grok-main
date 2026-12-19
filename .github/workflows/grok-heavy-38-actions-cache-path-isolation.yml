@@ -1,0 +1,61 @@
+name: grok-heavy-38-actions-cache-path-isolation
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cache-writer:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restore or miss outside-workspace cache
+        id: cache-out
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/qa38-outside
+          key: qa38-outside-${{ github.run_id }}
+
+      - name: Populate 16MB cache payload outside workspace
+        run: |
+          set -euo pipefail
+          echo "WRITER_CACHE_HIT=${{ steps.cache-out.outputs.cache-hit }}"
+          mkdir -p ~/.cache/qa38-outside
+          python3 - <<'PY'
+          import hashlib, os
+          p = os.path.expanduser("~/.cache/qa38-outside/payload.bin")
+          data = bytes([(i * 131 + 17) & 0xFF for i in range(16 * 1024 * 1024)])
+          with open(p, "wb") as f:
+              f.write(data)
+          h = hashlib.sha256(data).hexdigest()
+          with open(os.path.expanduser("~/.cache/qa38-outside/payload.sha256"), "w") as f:
+              f.write(h + "\n")
+          print(f"WRITER_SHA256={h}")
+          PY
+          ls -lh ~/.cache/qa38-outside
+
+  cache-reader:
+    needs: cache-writer
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restore outside-workspace cache on second runner
+        id: cache-in
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/qa38-outside
+          key: qa38-outside-${{ github.run_id }}
+
+      - name: Verify cache hit and 16MB SHA-256 match
+        run: |
+          set -euo pipefail
+          HIT="${{ steps.cache-in.outputs.cache-hit }}"
+          echo "READER_CACHE_HIT=${HIT}"
+          test "${HIT}" = "true"
+          test -f ~/.cache/qa38-outside/payload.bin
+          test -f ~/.cache/qa38-outside/payload.sha256
+          EXPECTED="$(cat ~/.cache/qa38-outside/payload.sha256)"
+          ACTUAL="$(shasum -a 256 ~/.cache/qa38-outside/payload.bin | awk '{print $1}')"
+          echo "EXPECTED=${EXPECTED}"
+          echo "ACTUAL=${ACTUAL}"
+          test "${EXPECTED}" = "${ACTUAL}"
+          echo "OUTSIDE_CACHE_ROUNDTRIP_OK=YES"
