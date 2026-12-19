@@ -1,0 +1,90 @@
+name: grok-heavy-58-developer-dir-switch-ruby-cext-gh-env
+
+on:
+  workflow_dispatch:
+
+jobs:
+  developer-dir-ruby-cext-gh-env:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Emit GITHUB_ENV, GITHUB_OUTPUT, GITHUB_PATH
+        id: emit
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa58-bin
+          cat <<'EOF' > /tmp/qa58-bin/qa58-tool
+          #!/bin/bash
+          echo "QA58_PATH_BIN_OK=YES"
+          EOF
+          chmod +x /tmp/qa58-bin/qa58-tool
+          echo "/tmp/qa58-bin" >> "$GITHUB_PATH"
+          echo "QA58_ENV_VAL=hello-xenobox-58" >> "$GITHUB_ENV"
+          echo "token_out=out-58-ok" >> "$GITHUB_OUTPUT"
+
+      - name: Verify GITHUB_* propagation and switch DEVELOPER_DIR (Xcode 26.6 vs 27.2)
+        run: |
+          set -euo pipefail
+          echo "ENV_CHECK=$QA58_ENV_VAL"
+          echo "OUT_CHECK=${{ steps.emit.outputs.token_out }}"
+          test "$QA58_ENV_VAL" = "hello-xenobox-58"
+          test "${{ steps.emit.outputs.token_out }}" = "out-58-ok"
+          qa58-tool
+          echo "GH_PROPAGATION_OK=YES"
+
+          X26="/Applications/Xcode_26.6.app/Contents/Developer"
+          X27="/Applications/Xcode_27.2.app/Contents/Developer"
+          test -d "$X26"
+          test -d "$X27"
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          DEVELOPER_DIR="$X26" swift --version
+          DEVELOPER_DIR="$X26" xcodebuild -version
+          DEVELOPER_DIR="$X26" swift test --scratch-path /tmp/qa58-build-26
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "XCODE26_SWIFTTEST_MS=$((T1 - T0))"
+
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          DEVELOPER_DIR="$X27" swift --version
+          DEVELOPER_DIR="$X27" xcodebuild -version
+          DEVELOPER_DIR="$X27" swift test --scratch-path /tmp/qa58-build-27
+          T3=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "XCODE27_SWIFTTEST_MS=$((T3 - T2))"
+
+          rm -rf /tmp/qa58-build-26 /tmp/qa58-build-27
+          echo "DEVELOPER_DIR_SWITCH_OK=YES"
+
+      - name: Compile and load Ruby C native extension via mkmf
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.rbenv/shims:/opt/homebrew/opt/ruby/bin:$PATH"
+          which ruby
+          ruby -v
+          rm -rf /tmp/qa58-ruby-ext
+          mkdir -p /tmp/qa58-ruby-ext
+          cd /tmp/qa58-ruby-ext
+
+          cat <<'EOF' > extconf.rb
+          require 'mkmf'
+          create_makefile('qa58ext')
+          EOF
+
+          cat <<'EOF' > qa58ext.c
+          #include "ruby.h"
+          static VALUE qa58_answer(VALUE self) {
+              return INT2NUM(58);
+          }
+          void Init_qa58ext(void) {
+              VALUE mod = rb_define_module("QA58Ext");
+              rb_define_singleton_method(mod, "answer", qa58_answer, 0);
+          }
+          EOF
+
+          ruby extconf.rb
+          make -j4
+          RES="$(ruby -I. -rqa58ext -e 'puts QA58Ext.answer')"
+          echo "RUBY_CEXT_RES=$RES"
+          test "$RES" = "58"
+          echo "RUBY_CEXT_OK=YES"
