@@ -1,0 +1,109 @@
+name: grok-heavy-179-matrix-failfast-cancel-and-48mb-artifact
+
+on:
+  workflow_dispatch:
+
+jobs:
+  matrix-workers:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        role:
+          - fast-pass
+          - intentional-fail
+          - slow-cancel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run fast-pass role
+        if: matrix.role == 'fast-pass'
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          printf '%s\n' "FAST_PASS_SEC=$((T1 - T0))"
+          printf '%s\n' "HEAVY_179_FAST_OK=YES"
+
+      - name: Run intentional-fail role
+        if: matrix.role == 'intentional-fail'
+        run: |
+          set -euo pipefail
+          swift build
+          sleep 12
+          printf '%s\n' "INTENTIONAL_FAIL_TRIGGER=YES"
+          exit 1
+
+      - name: Run slow-cancel role
+        if: matrix.role == 'slow-cancel'
+        run: |
+          set -euo pipefail
+          swift build
+          for i in $(seq 1 30); do
+            printf '%s\n' "SLOW_TICK=$i"
+            sleep 2
+          done
+
+  recovery-48mb-artifact-upload:
+    runs-on: xenobox-macos-latest
+    needs: matrix-workers
+    if: always()
+    timeout-minutes: 10
+    outputs:
+      up_sha: ${{ steps.gen.outputs.up_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify matrix failure run release test and create 48MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          printf '%s\n' "MATRIX_RESULT=${{ needs.matrix-workers.result }}"
+          test "${{ needs.matrix-workers.result }}" = "failure"
+          T0=$(date +%s)
+          swift test -c release
+          T1=$(date +%s)
+          printf '%s\n' "REC_REL_TEST_SEC=$((T1 - T0))"
+          rm -f /tmp/h179_48mb.bin
+          dd if=/dev/urandom of=/tmp/h179_48mb.bin bs=1048576 count=48 status=none
+          UP_BYTES=$(stat -f%z /tmp/h179_48mb.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h179_48mb.bin | awk '{print $1}')
+          printf '%s\n' "UP_BYTES=$UP_BYTES"
+          printf '%s\n' "UP_SHA=$UP_SHA"
+          test "$UP_BYTES" -eq 50331648
+          printf '%s\n' "up_sha=$UP_SHA" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "HEAVY_179_UP_OK=YES"
+
+      - name: Upload 48MiB recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h179-recovery-48mb
+          path: /tmp/h179_48mb.bin
+
+  recovery-48mb-artifact-verify:
+    runs-on: xenobox-macos-latest
+    needs: recovery-48mb-artifact-upload
+    timeout-minutes: 10
+    steps:
+      - name: Download 48MiB recovery artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h179-recovery-48mb
+          path: /tmp/h179_dl
+
+      - name: Verify downloaded 48MiB payload size and SHA256
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h179_dl/h179_48mb.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h179_dl/h179_48mb.bin | awk '{print $1}')
+          EXPECTED_SHA="${{ needs.recovery-48mb-artifact-upload.outputs.up_sha }}"
+          printf '%s\n' "DL_BYTES=$DL_BYTES"
+          printf '%s\n' "DL_SHA=$DL_SHA"
+          printf '%s\n' "EXPECTED_SHA=$EXPECTED_SHA"
+          test "$DL_BYTES" -eq 50331648
+          test "$DL_SHA" = "$EXPECTED_SHA"
+          printf '%s\n' "HEAVY_179_VERIFY_OK=YES"
