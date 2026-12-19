@@ -1,0 +1,130 @@
+name: grok-heavy-177-3way-sticky-recheck-and-release-archive
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-release-and-git-archive:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Release build test and git archive verify
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift build -c release
+          T1=$(date +%s)
+          swift test -c release
+          T2=$(date +%s)
+          printf '%s\n' "REL_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "REL_TEST_SEC=$((T2 - T1))"
+          rm -f /tmp/h177-src.zip
+          git archive --format=zip --output=/tmp/h177-src.zip HEAD
+          unzip -t /tmp/h177-src.zip >/dev/null
+          ZIP_BYTES=$(stat -f%z /tmp/h177-src.zip)
+          ZIP_SHA=$(shasum -a 256 /tmp/h177-src.zip | awk '{print $1}')
+          printf '%s\n' "ZIP_BYTES=$ZIP_BYTES"
+          printf '%s\n' "ZIP_SHA=$ZIP_SHA"
+          test "$ZIP_BYTES" -gt 1000
+          printf '%s\n' "HEAVY_177_REL_OK=YES"
+
+      - name: Upload source archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h177-src-zip
+          path: /tmp/h177-src.zip
+
+  sticky-disk-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    outputs:
+      pass1_build_sec: ${{ steps.p1.outputs.build_sec }}
+      pass1_host: ${{ steps.p1.outputs.host }}
+    steps:
+      - name: Checkout repository without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Pass 1 build and write sticky marker
+        id: p1
+        run: |
+          set -euo pipefail
+          HOST_NAME=$(hostname -s)
+          printf '%s\n' "PASS1_HOST=$HOST_NAME"
+          printf '%s\n' "h177-sticky-marker-$(date +%s)" > .h177_sticky_marker
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          BUILD_SEC=$((T1 - T0))
+          printf '%s\n' "PASS1_BUILD_SEC=$BUILD_SEC"
+          printf '%s\n' "build_sec=$BUILD_SEC" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "host=$HOST_NAME" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "HEAVY_177_P1_OK=YES"
+
+  sticky-disk-pass2:
+    runs-on: xenobox-macos-latest
+    needs: sticky-disk-pass1
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Pass 2 check sticky marker and incremental build
+        run: |
+          set -euo pipefail
+          HOST_NAME=$(hostname -s)
+          printf '%s\n' "PASS1_HOST=${{ needs.sticky-disk-pass1.outputs.pass1_host }}"
+          printf '%s\n' "PASS2_HOST=$HOST_NAME"
+          if [ -f .h177_sticky_marker ]; then
+            printf '%s\n' "STICKY_MARKER_HIT=YES"
+          else
+            printf '%s\n' "STICKY_MARKER_HIT=NO"
+          fi
+          if [ -d .build ]; then
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=YES"
+          else
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=NO"
+          fi
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "PASS1_BUILD_SEC=${{ needs.sticky-disk-pass1.outputs.pass1_build_sec }}"
+          printf '%s\n' "PASS2_BUILD_SEC=$((T1 - T0))"
+          rm -f .h177_sticky_marker
+          printf '%s\n' "HEAVY_177_P2_OK=YES"
+
+  xcode-drift-and-toolchain-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit installed Xcodes git and CI tools
+        run: |
+          set -euo pipefail
+          printf '%s\n' "XCODE_SELECTED=$(xcode-select -p)"
+          ls -1d /Applications/Xcode*.app | sort
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            printf '%s\n' "XCODE_266_PRESENT=YES"
+          else
+            printf '%s\n' "XCODE_266_PRESENT=NO"
+          fi
+          printf '%s\n' "GIT_VER=$(git --version)"
+          printf '%s\n' "SWIFT_VER=$(swift --version | awk 'NR==1{print}')"
+          printf '%s\n' "CLANG_VER=$(clang --version | awk 'NR==1{print}')"
+          printf '%s\n' "GH_VER=$(gh --version | awk 'NR==1{print}')"
+          printf '%s\n' "JQ_VER=$(jq --version)"
+          printf '%s\n' "CMAKE_VER=$(cmake --version | awk 'NR==1{print}')"
+          printf '%s\n' "NINJA_VER=$(ninja --version)"
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          printf '%s\n' "AUDIT_TEST_SEC=$((T1 - T0))"
+          printf '%s\n' "HEAVY_177_AUDIT_OK=YES"
