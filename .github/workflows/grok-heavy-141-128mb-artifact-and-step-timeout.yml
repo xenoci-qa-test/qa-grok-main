@@ -1,0 +1,86 @@
+name: grok-heavy-141-128mb-artifact-and-step-timeout
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-release-and-128mb-artifact-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Swift release and generate 128 MiB artifact
+        run: |
+          set -eu
+          B0=$(date +%s)
+          swift build -c release >/tmp/heavy141_rel.log 2>&1
+          B1=$(date +%s)
+          echo "SWIFT_REL_BUILD_SEC=$((B1 - B0))"
+
+          mkdir -p /tmp/heavy141_art
+          dd if=/dev/urandom of=/tmp/heavy141_art/blob128.bin bs=1048576 count=128 2>/dev/null
+          shasum -a 256 /tmp/heavy141_art/blob128.bin | awk '{print $1}' > /tmp/heavy141_art/blob128.sha256
+          echo "UPLOAD_SHA256=$(cat /tmp/heavy141_art/blob128.sha256)"
+
+      - name: Upload 128 MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-141-128mb
+          path: /tmp/heavy141_art
+          retention-days: 1
+
+  artifact-128mb-download-and-verify:
+    runs-on: xenobox-macos-latest
+    needs: swift-release-and-128mb-artifact-upload
+    timeout-minutes: 10
+    steps:
+      - name: Download 128 MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: heavy-141-128mb
+          path: /tmp/heavy141_dl
+
+      - name: Verify 128 MiB artifact size and SHA-256
+        run: |
+          set -eu
+          BYTES=$(stat -f%z /tmp/heavy141_dl/blob128.bin)
+          EXPECTED=$(cat /tmp/heavy141_dl/blob128.sha256)
+          ACTUAL=$(shasum -a 256 /tmp/heavy141_dl/blob128.bin | awk '{print $1}')
+          echo "DOWNLOAD_BYTES=$BYTES"
+          echo "DOWNLOAD_SHA_MATCH=$([ "$EXPECTED" = "$ACTUAL" ] && echo YES || echo NO)"
+          test "$BYTES" -eq 134217728
+          test "$EXPECTED" = "$ACTUAL"
+          echo "heavy-141 128MiB artifact verified" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_141_ARTIFACT_OK=YES"
+
+  step-timeout-cancel-and-recovery:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Intentional 1-minute step timeout cancel test
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          set -eu
+          echo "STARTING_INTENTIONAL_STEP_TIMEOUT=YES"
+          sh -c 'exec -a heavy141_sleeper sleep 180'
+
+      - name: Verify post-timeout cleanup and Swift build recovery
+        if: always()
+        run: |
+          set -eu
+          LEFTOVER=$(pgrep -f heavy141_sleeper | wc -l | tr -d ' ' || true)
+          echo "LEFTOVER_SLEEPER=$LEFTOVER"
+          pkill -f heavy141_sleeper 2>/dev/null || true
+
+          B0=$(date +%s)
+          swift build >/tmp/heavy141_rec.log 2>&1
+          B1=$(date +%s)
+          echo "RECOVERY_SWIFT_BUILD_SEC=$((B1 - B0))"
+          echo "heavy-141 step timeout recovery OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_141_TIMEOUT_RECOVERY_OK=YES"
