@@ -1,0 +1,75 @@
+name: grok-heavy-105-sanitizers-asan-tsan-ubsan-and-python-venv
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-and-clang-sanitizers:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run SwiftPM ASan and TSan tests plus Clang ASan UBSan detection
+        run: |
+          set -eu
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --sanitize=address
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_ASAN_MS=$((E1 - S1))"
+          echo "SWIFT_ASAN_OK=YES"
+
+          S2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --sanitize=thread
+          E2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_TSAN_MS=$((E2 - S2))"
+          echo "SWIFT_TSAN_OK=YES"
+
+          mkdir -p /tmp/qa105-san
+          printf '#include <iostream>\n#include <vector>\nint main(){ std::vector<int> v{10,20,12}; int s=0; for(int x:v) s+=x; std::cout << "CLEAN_SUM=" << s << "\\n"; return 0; }\n' > /tmp/qa105-san/clean.cpp
+          clang++ -std=c++20 -fsanitize=address,undefined -fno-omit-frame-pointer -O1 /tmp/qa105-san/clean.cpp -o /tmp/qa105-san/clean
+          /tmp/qa105-san/clean
+
+          printf '#include <cstdlib>\nint main(){ int* p = new int[2]; int x = p[5]; delete[] p; return x; }\n' > /tmp/qa105-san/oob.cpp
+          clang++ -std=c++20 -fsanitize=address -fno-omit-frame-pointer -O1 /tmp/qa105-san/oob.cpp -o /tmp/qa105-san/oob
+          set +e
+          /tmp/qa105-san/oob > /tmp/qa105-san/oob.out 2>&1
+          RC=$?
+          set -e
+          echo "ASAN_OOB_RC=$RC"
+          if [ "$RC" -ne 0 ] && grep -q "AddressSanitizer" /tmp/qa105-san/oob.out; then
+            echo "ASAN_DETECTION_OK=YES"
+          else
+            cat /tmp/qa105-san/oob.out
+            echo "ASAN_DETECTION_OK=NO"
+            exit 1
+          fi
+          echo "HEAVY_105_SANITIZERS_OK=YES"
+
+  python-venv-native-and-limits-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Audit resource limits disk space Python venv ctypes and TLS
+        run: |
+          set -eu
+          echo "ULIMIT_NOFILE=$(ulimit -n)"
+          echo "ULIMIT_NPROC=$(ulimit -u)"
+          echo "HW_NCPU=$(sysctl -n hw.ncpu)"
+          echo "HW_MEMSIZE=$(sysctl -n hw.memsize)"
+          echo "VM_SWAPUSAGE=$(sysctl -n vm.swapusage)"
+          df -h / /tmp "$GITHUB_WORKSPACE"
+
+          mkdir -p /tmp/qa105-py
+          python3 -m venv /tmp/qa105-py/venv
+          /tmp/qa105-py/venv/bin/python --version
+          /tmp/qa105-py/venv/bin/pip --version
+
+          printf 'int qa_mul_add(int a, int b, int c) { return a * b + c; }\n' > /tmp/qa105-py/native.c
+          clang -shared -fPIC -O2 /tmp/qa105-py/native.c -o /tmp/qa105-py/libqa105.dylib
+          /tmp/qa105-py/venv/bin/python -c 'import ctypes; lib=ctypes.CDLL("/tmp/qa105-py/libqa105.dylib"); print("CTYPES_RESULT=" + str(lib.qa_mul_add(6, 7, 0)))'
+
+          /tmp/qa105-py/venv/bin/python -c 'import ssl, urllib.request; ctx=ssl.create_default_context(); r=urllib.request.urlopen("https://api.github.com/zen", context=ctx, timeout=15); print("TLS_STATUS=" + str(r.status))'
+          brew --version | head -n 1
+          echo "HEAVY_105_PY_LIMITS_OK=YES"
