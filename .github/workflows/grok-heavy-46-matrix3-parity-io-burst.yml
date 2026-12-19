@@ -1,0 +1,72 @@
+name: grok-heavy-46-matrix3-parity-io-burst
+
+on:
+  workflow_dispatch:
+
+jobs:
+  parity-io-burst:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host fingerprint, image parity (metal/gradle/runtimes), and 256MB disk I/O + Swift release build
+        run: |
+          set -euo pipefail
+          echo "SLOT=${{ matrix.slot }}"
+          echo "CPU_CORES=$(sysctl -n hw.ncpu)"
+          echo "MEM_GB=$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))"
+          echo "SW_VERS=$(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+          echo "SIM_RUNTIME_COUNT=$(xcrun simctl list runtimes | grep -c 'iOS ' || true)"
+
+          if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            echo "PARITY_METAL_EXEC=OK"
+          else
+            echo "PARITY_METAL_EXEC=MISSING"
+          fi
+
+          if command -v gradle >/dev/null 2>&1; then
+            echo "PARITY_GRADLE=FOUND:$(command -v gradle)"
+          else
+            echo "PARITY_GRADLE=MISSING"
+          fi
+
+          python3 - <<'EOF'
+          import hashlib, os, time
+          path = "/tmp/qa46-io-256m.bin"
+          chunk = os.urandom(1024 * 1024)
+          t0 = time.monotonic()
+          with open(path, "wb") as f:
+              for _ in range(256):
+                  f.write(chunk)
+              f.flush()
+              os.fsync(f.fileno())
+          w_ms = int((time.monotonic() - t0) * 1000)
+
+          t1 = time.monotonic()
+          h = hashlib.sha256()
+          with open(path, "rb") as f:
+              while True:
+                  b = f.read(4 * 1024 * 1024)
+                  if not b:
+                      break
+                  h.update(b)
+          r_ms = int((time.monotonic() - t1) * 1000)
+          os.remove(path)
+          print(f"DISK_WRITE_256MB_MS={w_ms}")
+          print(f"DISK_READ_SHA256_256MB_MS={r_ms}")
+          print(f"DISK_SHA256_PREFIX={h.hexdigest()[:16]}")
+          EOF
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release --scratch-path /tmp/qa46-build-${{ matrix.slot }}
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_RELEASE_BUILD_MS=$((T1 - T0))"
+
+          ZEN_CODE=$(curl -sS -o /dev/null -w "%{http_code}" https://api.github.com/zen)
+          echo "GITHUB_ZEN_HTTP=$ZEN_CODE"
+          echo "SLOT_DONE=${{ matrix.slot }}"
