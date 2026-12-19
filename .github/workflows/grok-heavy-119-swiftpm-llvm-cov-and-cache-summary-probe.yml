@@ -1,0 +1,71 @@
+name: grok-heavy-119-swiftpm-llvm-cov-and-cache-summary-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swiftpm-llvm-cov-report:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift test with coverage and extract llvm-cov report
+        run: |
+          set -eu
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --enable-code-coverage
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFTPM_COV_TEST_MS=$((E1 - S1))"
+
+          BIN_PATH=$(swift build --show-bin-path)
+          PROFDATA="${BIN_PATH}/codecov/default.profdata"
+          test -f "$PROFDATA"
+          XCTEST_BUNDLE=$(find "$BIN_PATH" -maxdepth 3 -name "*PackageTests.xctest" -type d | head -n 1)
+          BUNDLE_NAME=$(basename "$XCTEST_BUNDLE" .xctest)
+          TEST_BIN="${XCTEST_BUNDLE}/Contents/MacOS/${BUNDLE_NAME}"
+          test -x "$TEST_BIN"
+
+          xcrun llvm-cov report "$TEST_BIN" -instr-profile="$PROFDATA" --ignore-filename-regex='.build|Tests'
+          xcrun llvm-cov export "$TEST_BIN" -instr-profile="$PROFDATA" --summary-only --ignore-filename-regex='.build|Tests' > /tmp/qa119-cov.json
+          echo "LLVM_COV_LINES_PCT=$(jq -r '.data[0].totals.lines.percent' /tmp/qa119-cov.json)"
+          echo "LLVM_COV_FUNCS_PCT=$(jq -r '.data[0].totals.functions.percent' /tmp/qa119-cov.json)"
+
+          {
+            echo "## heavy-119 swiftpm llvm-cov"
+            echo "- lines: $(jq -r '.data[0].totals.lines.percent' /tmp/qa119-cov.json)%"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_119_LLVM_COV_OK=YES"
+
+  cache-v4-and-summary-probe:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare cache payload outside workspace
+        run: |
+          set -eu
+          mkdir -p /tmp/qa119-cache-payload
+          echo "qa119-cache-ok-$(date +%s)" > /tmp/qa119-cache-payload/marker.txt
+          echo "WS_REALPATH=$(python3 -c 'import os; print(os.path.realpath(os.environ["GITHUB_WORKSPACE"]))')"
+          echo "WS_ENV=$GITHUB_WORKSPACE"
+
+      - name: Probe actions cache v4 save behavior
+        id: cache-probe
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: /tmp/qa119-cache-payload
+          key: qa119-probe-${{ github.run_id }}
+
+      - name: Write concurrent step summary
+        run: |
+          set -eu
+          {
+            echo "## heavy-119 cache and summary probe"
+            echo "- cache-hit: ${{ steps.cache-probe.outputs.cache-hit }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_119_PROBE_OK=YES"
