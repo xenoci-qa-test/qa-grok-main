@@ -1,0 +1,101 @@
+name: grok-heavy-181-3way-swift-filter-48mb-roundtrip-and-multilang
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-parallel-and-filter-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run parallel swift test and filtered CounterTests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --parallel --num-workers 4
+          T1=$(date +%s)
+          swift test --filter CounterTests
+          T2=$(date +%s)
+          BIN_PATH=$(swift build --show-bin-path)
+          printf '%s\n' "PAR_TEST_SEC=$((T1 - T0))"
+          printf '%s\n' "FILTER_TEST_SEC=$((T2 - T1))"
+          printf '%s\n' "BIN_PATH=$BIN_PATH"
+          test -d "$BIN_PATH"
+          printf '%s\n' "HEAVY_181_SWIFT_OK=YES"
+
+  artifact-48mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    outputs:
+      up_sha: ${{ steps.gen.outputs.up_sha }}
+    steps:
+      - name: Generate 48MiB random payload and compute SHA256
+        id: gen
+        run: |
+          set -euo pipefail
+          rm -f /tmp/h181_48mb.bin
+          T0=$(date +%s)
+          dd if=/dev/urandom of=/tmp/h181_48mb.bin bs=1048576 count=48 status=none
+          T1=$(date +%s)
+          UP_BYTES=$(stat -f%z /tmp/h181_48mb.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h181_48mb.bin | awk '{print $1}')
+          printf '%s\n' "GEN_SEC=$((T1 - T0))"
+          printf '%s\n' "UP_BYTES=$UP_BYTES"
+          printf '%s\n' "UP_SHA=$UP_SHA"
+          test "$UP_BYTES" -eq 50331648
+          printf '%s\n' "up_sha=$UP_SHA" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "HEAVY_181_UP_OK=YES"
+
+      - name: Upload 48MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h181-payload-48mb
+          path: /tmp/h181_48mb.bin
+
+  artifact-48mb-download-verify:
+    runs-on: xenobox-macos-latest
+    needs: artifact-48mb-upload
+    timeout-minutes: 10
+    steps:
+      - name: Download 48MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h181-payload-48mb
+          path: /tmp/h181_dl
+
+      - name: Verify downloaded 48MiB size and SHA256
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h181_dl/h181_48mb.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h181_dl/h181_48mb.bin | awk '{print $1}')
+          EXPECTED_SHA="${{ needs.artifact-48mb-upload.outputs.up_sha }}"
+          printf '%s\n' "DL_BYTES=$DL_BYTES"
+          printf '%s\n' "DL_SHA=$DL_SHA"
+          printf '%s\n' "EXPECTED_SHA=$EXPECTED_SHA"
+          test "$DL_BYTES" -eq 50331648
+          test "$DL_SHA" = "$EXPECTED_SHA"
+          printf '%s\n' "HEAVY_181_VERIFY_OK=YES"
+
+  multilang-c17-ruby-python-stress:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run C17 clang Ruby JSON SHA256 and Python SQLite zlib stress
+        run: |
+          set -euo pipefail
+          printf '%s\n' '#include <stdio.h>' 'int main(void){long long s=0;for(int i=1;i<=10000;i++)s+=i;printf("%lld\n",s);return 0;}' > /tmp/h181.c
+          clang -std=c17 -O2 /tmp/h181.c -o /tmp/h181_c17
+          C17_OUT=$(/tmp/h181_c17)
+          printf '%s\n' "C17_OUT=$C17_OUT"
+          test "$C17_OUT" = "50005000"
+          RUBY_OUT=$(ruby -rjson -rdigest -e 'a=(1..2000).map{|i| Digest::SHA256.hexdigest(i.to_s)}; puts JSON.generate({n: a.length, first: a[0][0,8]})')
+          printf '%s\n' "RUBY_OUT=$RUBY_OUT"
+          PY_OUT=$(python3 -c 'import sqlite3,zlib; c=sqlite3.connect(":memory:"); c.execute("create table t(k int,v text)"); c.executemany("insert into t values(?,?)",[(i,"row_"+str(i)) for i in range(20000)]); n=c.execute("select count(*) from t").fetchone()[0]; b=b"xenobox"*10000; z=zlib.compress(b); assert zlib.decompress(z)==b; print("SQLITE_ROWS=" + str(n) + " ZLIB_RATIO=" + str(round(len(z)/len(b),4)))')
+          printf '%s\n' "$PY_OUT"
+          printf '%s\n' "HEAVY_181_MULTI_OK=YES"
