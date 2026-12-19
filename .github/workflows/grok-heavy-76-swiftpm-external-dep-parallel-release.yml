@@ -1,0 +1,98 @@
+name: grok-heavy-76-swiftpm-external-dep-parallel-release
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swiftpm-external-dep:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve apple/swift-log and run parallel tests and release build
+        run: |
+          set -euo pipefail
+          WORK="$PWD/spm-ext-qa"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/Sources/ExtApp" "$WORK/Tests/ExtAppTests"
+
+          cat > "$WORK/Package.swift" <<'EOF'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(
+              name: "ExtApp",
+              platforms: [.macOS(.v13)],
+              dependencies: [
+                  .package(url: "https://github.com/apple/swift-log.git", from: "1.6.0")
+              ],
+              targets: [
+                  .executableTarget(
+                      name: "ExtApp",
+                      dependencies: [.product(name: "Logging", package: "swift-log")]
+                  ),
+                  .testTarget(
+                      name: "ExtAppTests",
+                      dependencies: [.product(name: "Logging", package: "swift-log")]
+                  )
+              ]
+          )
+          EOF
+
+          cat > "$WORK/Sources/ExtApp/main.swift" <<'EOF'
+          import Logging
+          let logger = Logger(label: "com.xenoci.qa.extapp")
+          logger.info("EXTAPP_REL_OK=YES")
+          print("EXTAPP_STDOUT_OK=YES")
+          EOF
+
+          cat > "$WORK/Tests/ExtAppTests/ExtAppTests.swift" <<'EOF'
+          import XCTest
+          import Logging
+          final class ExtAppTests: XCTestCase {
+              func testLoggerLevel() {
+                  var logger = Logger(label: "test.a")
+                  logger.logLevel = .debug
+                  XCTAssertEqual(logger.logLevel, .debug)
+              }
+              func testLoggerMetadata() {
+                  var logger = Logger(label: "test.b")
+                  logger[metadataKey: "env"] = "qa"
+                  XCTAssertEqual(logger[metadataKey: "env"], "qa")
+              }
+          }
+          EOF
+
+          cd "$WORK"
+          T0=$(python3 -c "import time; print(int(time.time()*1000))")
+          swift package resolve
+          T1=$(python3 -c "import time; print(int(time.time()*1000))")
+          echo "SPM_RESOLVE_MS=$((T1 - T0))"
+
+          T2=$(python3 -c "import time; print(int(time.time()*1000))")
+          swift test --parallel
+          T3=$(python3 -c "import time; print(int(time.time()*1000))")
+          echo "SPM_PAR_TEST_MS=$((T3 - T2))"
+
+          T4=$(python3 -c "import time; print(int(time.time()*1000))")
+          swift build -c release
+          T5=$(python3 -c "import time; print(int(time.time()*1000))")
+          echo "SPM_REL_BUILD_MS=$((T5 - T4))"
+
+          BIN_PATH=$(swift build -c release --show-bin-path)/ExtApp
+          echo "REL_BIN_BYTES=$(stat -f%z "$BIN_PATH")"
+          "$BIN_PATH"
+          echo "SPM_EXT_ALL_OK=YES"
+
+          {
+            echo "### heavy-76 SwiftPM External Dep Summary"
+            echo "| Metric | Value |"
+            echo "|---|---|"
+            echo "| Resolve | $((T1 - T0)) ms |"
+            echo "| Parallel Test | $((T3 - T2)) ms |"
+            echo "| Release Build | $((T5 - T4)) ms |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          cd "$PWD"
+          rm -rf "$WORK"
