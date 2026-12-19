@@ -1,0 +1,86 @@
+name: grok-heavy-22-xcode-symlinks-manyfiles
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect-and-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check /Applications/Xcode*.app real targets & DEVELOPER_DIR switch
+        run: |
+          ls -la /Applications/ | grep Xcode || true
+          for app in /Applications/Xcode_26.0.app /Applications/Xcode_26.5.app /Applications/Xcode_27.0.app /Applications/Xcode_27.2.app; do
+            if [ -e "$app" ]; then
+              REAL=$(readlink "$app" 2>/dev/null || echo "REAL_DIR")
+              VER=$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version 2>&1 | tr '\n' ' ')
+              echo "XCODE_CHECK $app -> $REAL | $VER"
+            fi
+          done
+
+      - name: Generate 1000 small files + manifest checksum
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa22-files
+          mkdir -p /tmp/qa22-files
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          python3 -c '
+          import os, hashlib
+          os.makedirs("/tmp/qa22-files", exist_ok=True)
+          h = hashlib.sha256()
+          for i in range(1000):
+              sub = f"/tmp/qa22-files/d{i // 100}"
+              os.makedirs(sub, exist_ok=True)
+              p = f"{sub}/file_{i:04d}.txt"
+              data = f"xenobox-qa22-file-{i:04d}-payload\n".encode()
+              with open(p, "wb") as f:
+                  f.write(data)
+              h.update(data)
+          with open("/tmp/qa22-files/MANIFEST.sha256", "w") as mf:
+              mf.write(h.hexdigest() + "\n")
+          print("GEN_SHA256=" + h.hexdigest())
+          '
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "GEN_1000_MS=$((T1 - T0))"
+
+      - name: Upload 1000-file artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa22-1000-files
+          path: /tmp/qa22-files
+          retention-days: 1
+
+  download-and-verify:
+    needs: inspect-and-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 1000-file artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: qa22-1000-files
+          path: /tmp/qa22-dl
+
+      - name: Verify count and SHA-256 of all 1000 files
+        run: |
+          set -euo pipefail
+          COUNT=$(find /tmp/qa22-dl -name 'file_*.txt' | wc -l | tr -d ' ')
+          echo "DL_FILE_COUNT=$COUNT"
+          python3 -c '
+          import hashlib, sys
+          h = hashlib.sha256()
+          for i in range(1000):
+              p = f"/tmp/qa22-dl/d{i // 100}/file_{i:04d}.txt"
+              with open(p, "rb") as f:
+                  h.update(f.read())
+          got = h.hexdigest()
+          exp = open("/tmp/qa22-dl/MANIFEST.sha256").read().strip()
+          print("DL_SHA256=" + got)
+          print("EXP_SHA256=" + exp)
+          assert got == exp, f"MISMATCH {got} != {exp}"
+          print("ALL_1000_FILES_OK=YES")
+          '
+          rm -rf /tmp/qa22-dl
