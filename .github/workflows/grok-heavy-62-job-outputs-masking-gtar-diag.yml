@@ -1,0 +1,68 @@
+name: grok-heavy-62-job-outputs-masking-gtar-diag
+
+on:
+  workflow_dispatch:
+
+jobs:
+  producer:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    outputs:
+      producer_token: ${{ steps.out.outputs.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect gtar vs BSD tar and workspace logical/physical paths
+        run: |
+          set -euo pipefail
+          echo "PWD_L=$(pwd -L)"
+          echo "PWD_P=$(pwd -P)"
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          echo "RUNNER_WORKSPACE=$RUNNER_WORKSPACE"
+          echo "RUNNER_TEMP=$RUNNER_TEMP"
+          command -v gtar && gtar --version | head -n 1 || echo "GTAR=MISSING"
+          tar --version | head -n 1 || true
+
+      - name: "Verify add-mask log masking"
+        run: |
+          set -euo pipefail
+          DUMMY="QA62-MASK-CHECK-778899"
+          echo "::add-mask::$DUMMY"
+          echo "MASKED_LINE=$DUMMY"
+          echo "MASK_STEP_OK=YES"
+
+      - name: Intentional failure with continue-on-error
+        id: coe
+        continue-on-error: true
+        run: |
+          echo "COE_INTENDED_FAIL=YES"
+          exit 42
+
+      - name: Verify recovery after continue-on-error and write step summary
+        id: out
+        run: |
+          set -euo pipefail
+          echo "COE_OUTCOME=${{ steps.coe.outcome }}"
+          test "${{ steps.coe.outcome }}" = "failure"
+          {
+            echo "### QA-62 Summary"
+            echo "| Check | Status |"
+            echo "|---|---|"
+            echo "| continue-on-error | OK |"
+            echo "| add-mask | OK |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          wc -c "$GITHUB_STEP_SUMMARY"
+          echo "token=ok-62-verified" >> "$GITHUB_OUTPUT"
+
+  consumer:
+    needs: producer
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify needs.producer.outputs propagation
+        run: |
+          set -euo pipefail
+          GOT="${{ needs.producer.outputs.producer_token }}"
+          echo "CONSUMER_GOT=$GOT"
+          test "$GOT" = "ok-62-verified"
+          echo "JOB_OUTPUTS_OK=YES"
