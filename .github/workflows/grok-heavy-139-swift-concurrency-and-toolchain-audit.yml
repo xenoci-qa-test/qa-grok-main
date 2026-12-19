@@ -1,0 +1,79 @@
+name: grok-heavy-139-swift-concurrency-and-toolchain-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-strict-concurrency-and-interp:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with strict concurrency and run 4-worker parallel tests
+        run: |
+          set -eu
+          B0=$(date +%s)
+          swift build -Xswiftc -strict-concurrency=complete >/tmp/heavy139_strict.log 2>&1
+          B1=$(date +%s)
+          echo "STRICT_CONCURRENCY_BUILD_SEC=$((B1 - B0))"
+
+          T0=$(date +%s)
+          swift test --parallel --num-workers 4 >/tmp/heavy139_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_4WORKER_TEST_SEC=$((T1 - T0))"
+
+          echo 'print("SWIFT_INTERP_OK=YES")' | swift -
+          echo "HEAVY_139_SWIFT_CONCURRENCY_OK=YES"
+
+  toolchain-inventory-and-rsync-mirror:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit preinstalled CI tools and verify rsync on workspace disk
+        run: |
+          set -eu
+          check_tool() {
+            NAME="$1"
+            CMD="$2"
+            if command -v "$NAME" >/dev/null 2>&1; then
+              VER=$(eval "$CMD" 2>&1 | awk 'NR==1')
+              echo "TOOL_${NAME}=$VER"
+            else
+              echo "TOOL_${NAME}=missing"
+            fi
+          }
+          check_tool brew "brew --version"
+          check_tool ruby "ruby --version"
+          check_tool bundle "bundle --version"
+          check_tool pod "pod --version"
+          check_tool fastlane "fastlane --version"
+          check_tool gh "gh --version"
+          check_tool jq "jq --version"
+          check_tool cmake "cmake --version"
+          check_tool ninja "ninja --version"
+          check_tool swiftlint "swiftlint version"
+          check_tool xcbeautify "xcbeautify --version"
+          check_tool tuist "tuist version"
+          check_tool carthage "carthage version"
+
+          ruby -rjson -e 'obj = JSON.parse("{\"ok\":true,\"n\":42}"); puts "RUBY_JSON_OK=#{obj[\"ok\"]}:#{obj[\"n\"]}"'
+
+          SRC="$PWD/.heavy139_rsync_src"
+          DST="$PWD/.heavy139_rsync_dst"
+          rm -rf "$SRC" "$DST"
+          mkdir -p "$SRC/nested"
+          dd if=/dev/urandom of="$SRC/nested/data.bin" bs=1048576 count=8 2>/dev/null
+          ORIG_SHA=$(shasum -a 256 "$SRC/nested/data.bin" | awk '{print $1}')
+          rsync -a "$SRC/" "$DST/"
+          MIRROR_SHA=$(shasum -a 256 "$DST/nested/data.bin" | awk '{print $1}')
+          rm -rf "$SRC" "$DST"
+          echo "RSYNC_SHA_MATCH=$([ "$ORIG_SHA" = "$MIRROR_SHA" ] && echo YES || echo NO)"
+          test "$ORIG_SHA" = "$MIRROR_SHA"
+
+          echo "heavy-139 toolchain audit and rsync OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_139_TOOLCHAIN_AUDIT_OK=YES"
