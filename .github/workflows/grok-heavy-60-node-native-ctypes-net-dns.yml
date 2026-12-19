@@ -1,0 +1,99 @@
+name: grok-heavy-60-node-native-ctypes-net-dns
+
+on:
+  workflow_dispatch:
+
+jobs:
+  node-native-ctypes-net-dns:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile arm64 C dylib and call via Python ctypes
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa60-ffi
+          mkdir -p /tmp/qa60-ffi
+          cat <<'EOF' > /tmp/qa60-ffi/mathlib.c
+          #include <stdint.h>
+          int64_t qa60_fib(int n) {
+              int64_t a = 0, b = 1;
+              for (int i = 0; i < n; i++) {
+                  int64_t t = a + b;
+                  a = b;
+                  b = t;
+              }
+              return a;
+          }
+          EOF
+          clang -O2 -shared -fPIC /tmp/qa60-ffi/mathlib.c -o /tmp/qa60-ffi/libmathlib.dylib
+          file /tmp/qa60-ffi/libmathlib.dylib
+          RES="$(python3 -c 'import ctypes; lib=ctypes.CDLL("/tmp/qa60-ffi/libmathlib.dylib"); lib.qa60_fib.restype=ctypes.c_int64; print(lib.qa60_fib(20))')"
+          echo "CTYPES_FIB20=$RES"
+          test "$RES" = "6765"
+          echo "CTYPES_DYLIB_OK=YES"
+
+      - name: Compile and load Node.js N-API C native addon (.node)
+        run: |
+          set -euo pipefail
+          NODE_BIN="$(which node)"
+          NODE_REAL="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$NODE_BIN")"
+          NODE_INC="$(dirname "$(dirname "$NODE_REAL")")/include/node"
+          echo "NODE_BIN=$NODE_BIN"
+          echo "NODE_INC=$NODE_INC"
+          node -v
+          test -f "$NODE_INC/node_api.h"
+
+          rm -rf /tmp/qa60-napi
+          mkdir -p /tmp/qa60-napi
+          cat <<'EOF' > /tmp/qa60-napi/addon.c
+          #include <node_api.h>
+          static napi_value Add(napi_env env, napi_callback_info info) {
+              size_t argc = 2;
+              napi_value args[2];
+              napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+              int32_t a = 0, b = 0;
+              napi_get_value_int32(env, args[0], &a);
+              napi_get_value_int32(env, args[1], &b);
+              napi_value out;
+              napi_create_int32(env, a + b, &out);
+              return out;
+          }
+          static napi_value Init(napi_env env, napi_value exports) {
+              napi_value fn;
+              napi_create_function(env, NULL, 0, Add, NULL, &fn);
+              napi_set_named_property(env, exports, "add", fn);
+              return exports;
+          }
+          NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)
+          EOF
+
+          clang -O2 -shared -fPIC -undefined dynamic_lookup \
+            -I"$NODE_INC" \
+            /tmp/qa60-napi/addon.c \
+            -o /tmp/qa60-napi/addon.node
+          NAPI_RES="$(node -e 'console.log(require("/tmp/qa60-napi/addon.node").add(25, 35))')"
+          echo "NAPI_ADD_RES=$NAPI_RES"
+          test "$NAPI_RES" = "60"
+          echo "NODE_NAPI_ADDON_OK=YES"
+
+      - name: Check IPv4/IPv6 egress, interface MTU, and registry DNS/TLS latency
+        run: |
+          set -euo pipefail
+          ifconfig en0 | grep -E 'mtu|inet ' || true
+          if curl -4 -fsS --max-time 5 -o /dev/null https://api.github.com/zen; then
+            echo "IPV4_EGRESS=OK"
+          else
+            echo "IPV4_EGRESS=FAIL"
+          fi
+          if curl -6 -fsS --max-time 5 -o /dev/null https://api.github.com/zen; then
+            echo "IPV6_EGRESS=OK"
+          else
+            echo "IPV6_EGRESS=UNAVAILABLE"
+          fi
+          for url in https://api.github.com/zen https://registry.npmjs.org/ https://pypi.org/simple/ https://cdn.cocoapods.org/CocoaPods-version.yml; do
+            OUT="$(curl -4 -sS --max-time 10 -o /dev/null -w 'code=%{http_code} dns=%{time_namelookup}s tcp=%{time_connect}s tls=%{time_appconnect}s ttfb=%{time_starttransfer}s' "$url" || echo 'ERR')"
+            echo "NET_PROBE $url -> $OUT"
+          done
+          echo "NET_DNS_AUDIT_OK=YES"
