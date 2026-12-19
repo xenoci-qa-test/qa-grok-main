@@ -1,0 +1,105 @@
+name: grok-heavy-191-3way-sticky-recheck-asan-and-zlib
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-disk-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Write sticky marker and run pass1 swift build
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' "h191-sticky-marker" > .h191_sticky_marker
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "PASS1_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "PASS1_OK=YES"
+
+  sticky-disk-pass2:
+    runs-on: xenobox-macos-latest
+    needs: sticky-disk-pass1
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Check sticky marker and run pass2 swift build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .h191_sticky_marker ]; then
+            printf '%s\n' "STICKY_MARKER_HIT=YES"
+          else
+            printf '%s\n' "STICKY_MARKER_HIT=NO"
+          fi
+          if [ -d .build ]; then
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=YES"
+          else
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=NO"
+          fi
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "PASS2_BUILD_SEC=$((T1 - T0))"
+          rm -f .h191_sticky_marker
+          printf '%s\n' "PASS2_OK=YES"
+
+  swift-asan-and-warnings-as-errors:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift test with AddressSanitizer and warnings-as-errors
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize address
+          T1=$(date +%s)
+          printf '%s\n' "ASAN_TEST_SEC=$((T1 - T0))"
+          T2=$(date +%s)
+          swift build -Xswiftc -warnings-as-errors
+          T3=$(date +%s)
+          printf '%s\n' "WERROR_BUILD_SEC=$((T3 - T2))"
+          printf '%s\n' "HEAVY_191_ASAN_OK=YES"
+
+  cpu-gzip-64mb-roundtrip:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Compress decompress and verify 64MiB payload in tmp
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h191-zlib
+          NCPU=$(sysctl -n hw.ncpu)
+          MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+          printf '%s\n' "HOST_NCPU=$NCPU HOST_MEM_GB=$MEM_GB"
+
+          python3 -c 'data = (b"xenobox-heavy-191-block-0123456789abcdef" * 16384); open("/tmp/h191-zlib/in.bin", "wb").write(data * 100)'
+          ORIG_BYTES=$(stat -f %z /tmp/h191-zlib/in.bin)
+          ORIG_SHA=$(shasum -a 256 /tmp/h191-zlib/in.bin | awk '{print $1}')
+
+          T0=$(date +%s)
+          gzip -6 -c /tmp/h191-zlib/in.bin > /tmp/h191-zlib/in.bin.gz
+          gzip -d -c /tmp/h191-zlib/in.bin.gz > /tmp/h191-zlib/out.bin
+          T1=$(date +%s)
+
+          GZ_BYTES=$(stat -f %z /tmp/h191-zlib/in.bin.gz)
+          OUT_SHA=$(shasum -a 256 /tmp/h191-zlib/out.bin | awk '{print $1}')
+          printf '%s\n' "ORIG_BYTES=$ORIG_BYTES GZ_BYTES=$GZ_BYTES GZIP_RT_SEC=$((T1 - T0))"
+          test "$ORIG_SHA" = "$OUT_SHA"
+          printf '%s\n' "HEAVY_191_ZLIB_OK=YES"
