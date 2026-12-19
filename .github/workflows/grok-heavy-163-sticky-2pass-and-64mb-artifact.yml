@@ -1,0 +1,91 @@
+name: grok-heavy-163-sticky-2pass-and-64mb-artifact
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-pass1-write:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write sticky marker and build QACore pass 1
+        run: |
+          set -euo pipefail
+          echo "PASS1_HOST=$(hostname)"
+          echo "PASS1_CPU=$(sysctl -n machdep.cpu.brand_string)"
+          echo "PASS1_MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))"
+          echo "h163-run-${GITHUB_RUN_ID}" > .h163_sticky_marker
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          echo "PASS1_BUILD_SEC=$((T1 - T0))"
+
+  sticky-pass2-verify:
+    needs: sticky-pass1-write
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - name: Check sticky marker and incremental build pass 2
+        run: |
+          set -euo pipefail
+          echo "PASS2_HOST=$(hostname)"
+          echo "PASS2_CPU=$(sysctl -n machdep.cpu.brand_string)"
+          echo "PASS2_MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))"
+          if [ -f .h163_sticky_marker ]; then
+            echo "STICKY_MARKER_HIT=YES"
+            echo "STICKY_MARKER_VAL=$(cat .h163_sticky_marker)"
+          else
+            echo "STICKY_MARKER_HIT=NO"
+          fi
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          echo "PASS2_BUILD_SEC=$((T1 - T0))"
+          rm -f .h163_sticky_marker
+          echo "HEAVY_163_STICKY_DONE=YES"
+
+  artifact-64mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate 64MiB payload and checksum
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h163_art
+          mkdir -p /tmp/h163_art
+          dd if=/dev/urandom of=/tmp/h163_art/blob64.bin bs=1048576 count=64 2>/dev/null
+          shasum -a 256 /tmp/h163_art/blob64.bin | awk '{print $1}' > /tmp/h163_art/blob64.sha256
+          echo "UPLOAD_SHA=$(cat /tmp/h163_art/blob64.sha256)"
+      - name: Upload 64MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h163-blob64
+          path: /tmp/h163_art
+          retention-days: 1
+
+  artifact-64mb-download:
+    needs: artifact-64mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 64MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h163-blob64
+          path: /tmp/h163_dl
+      - name: Verify downloaded 64MiB SHA256
+        run: |
+          set -euo pipefail
+          WANT=$(cat /tmp/h163_dl/blob64.sha256)
+          GOT=$(shasum -a 256 /tmp/h163_dl/blob64.bin | awk '{print $1}')
+          BYTES=$(stat -f%z /tmp/h163_dl/blob64.bin)
+          echo "DOWNLOAD_BYTES=$BYTES"
+          echo "DOWNLOAD_WANT_SHA=$WANT"
+          echo "DOWNLOAD_GOT_SHA=$GOT"
+          test "$WANT" = "$GOT"
+          echo "HEAVY_163_ARTIFACT_OK=YES"
