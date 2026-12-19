@@ -1,0 +1,106 @@
+name: grok-heavy-80-setup-go-cgo-race-disk-io-bench
+
+on:
+  workflow_dispatch:
+
+jobs:
+  setup-go-and-disk-bench:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go via actions setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: Verify Go CGO race detector and tool cache
+        run: |
+          set -euo pipefail
+          echo "GO_BIN=$(command -v go)"
+          echo "GO_VER=$(go version)"
+          echo "RUNNER_TOOL_CACHE=${RUNNER_TOOL_CACHE:-UNSET}"
+          ls -la "${RUNNER_TOOL_CACHE:-/nonexistent}" 2>/dev/null || true
+          mkdir -p /tmp/qa-go-80
+          python3 -c '
+          import pathlib
+          p = pathlib.Path("/tmp/qa-go-80")
+          (p / "go.mod").write_text("module qago80\n\ngo 1.23\n")
+          (p / "cgo_test.go").write_text("""package qago80
+
+          /*
+          int mul_c(int a, int b) { return a * b; }
+          */
+          import "C"
+          import (
+          \t"sync"
+          \t"testing"
+          )
+
+          func TestCgoAndRace(t *testing.T) {
+          \tif got := int(C.mul_c(6, 7)); got != 42 {
+          \t\tt.Fatalf("want 42, got %d", got)
+          \t}
+          \tvar mu sync.Mutex
+          \tsum := 0
+          \tvar wg sync.WaitGroup
+          \tfor i := 1; i <= 16; i++ {
+          \t\twg.Add(1)
+          \t\tgo func(n int) {
+          \t\t\tdefer wg.Done()
+          \t\t\tmu.Lock()
+          \t\t\tsum += n
+          \t\t\tmu.Unlock()
+          \t\t}(i)
+          \t}
+          \twg.Wait()
+          \tif sum != 136 {
+          \t\tt.Fatalf("want 136, got %d", sum)
+          \t}
+          }
+          """)
+          '
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          (cd /tmp/qa-go-80 && CGO_ENABLED=1 go test -v -race ./...)
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          rm -rf /tmp/qa-go-80
+          echo "GO_CGO_RACE_MS=$((END_MS - START_MS))"
+          echo "GO_CGO_RACE_OK=YES"
+
+      - name: Benchmark sequential 128MB disk IO on workspace vs tmp
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import os, time
+
+          def bench(label, path):
+              chunk = b"\x5a" * (1024 * 1024)
+              t0 = time.perf_counter()
+              with open(path, "wb") as f:
+                  for _ in range(128):
+                      f.write(chunk)
+                  f.flush()
+                  os.fsync(f.fileno())
+              t1 = time.perf_counter()
+              total = 0
+              with open(path, "rb") as f:
+                  while True:
+                      buf = f.read(1024 * 1024)
+                      if not buf:
+                          break
+                      total += len(buf)
+              t2 = time.perf_counter()
+              os.remove(path)
+              w_mb_s = 128.0 / (t1 - t0)
+              r_mb_s = 128.0 / (t2 - t1)
+              print(f"{label}_WRITE_MB_S={w_mb_s:.1f}")
+              print(f"{label}_READ_MB_S={r_mb_s:.1f}")
+              assert total == 128 * 1024 * 1024
+
+          bench("WS_DISK", ".qa-io-80.bin")
+          bench("TMP_DISK", "/tmp/qa-io-80.bin")
+          '
+          echo "HEAVY_80_ALL_OK=YES"
