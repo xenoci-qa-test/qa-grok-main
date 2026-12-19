@@ -1,0 +1,86 @@
+name: grok-heavy-145-swift-cov-and-git-worktree
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-package-metadata-and-llvm-cov:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect SwiftPM metadata and run llvm-cov coverage report
+        run: |
+          set -eu
+          PKG_NAME=$(swift package dump-package | jq -r '.name')
+          TARGET_COUNT=$(swift package describe --type json | jq '.targets | length')
+          DOCC_VER=$(xcrun docc --version 2>&1 | awk 'NR==1')
+          echo "PKG_NAME=$PKG_NAME TARGET_COUNT=$TARGET_COUNT"
+          echo "DOCC_VER=$DOCC_VER"
+          test "$PKG_NAME" = "QACore"
+
+          T0=$(date +%s)
+          swift test --enable-code-coverage >/tmp/h145_cov_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_COV_TEST_SEC=$((T1 - T0))"
+
+          BIN_PATH=$(swift build --show-bin-path)
+          PROFDATA="$BIN_PATH/codecov/default.profdata"
+          TEST_BIN=$(find "$BIN_PATH" -path '*.xctest/Contents/MacOS/*' -type f | head -n 1)
+          test -f "$PROFDATA"
+          test -f "$TEST_BIN"
+
+          COV_TOTAL=$(xcrun llvm-cov report "$TEST_BIN" -instr-profile="$PROFDATA" | tail -n 1)
+          echo "LLVM_COV_TOTAL=$COV_TOTAL"
+          echo "heavy-145 Swift llvm-cov OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_145_SWIFT_COV_OK=YES"
+
+  git-worktree-build-and-zstd-roundtrip:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test git worktree Swift build and 32 MiB zstd/gzip roundtrip
+        run: |
+          set -eu
+          rm -rf /tmp/h145_wt
+          git worktree add --detach /tmp/h145_wt HEAD >/tmp/h145_wt_add.log 2>&1
+          WT_COUNT=$(git worktree list | wc -l | tr -d ' ')
+          echo "WORKTREE_COUNT=$WT_COUNT"
+          test "$WT_COUNT" -ge 2
+
+          W0=$(date +%s)
+          (cd /tmp/h145_wt && swift build >/tmp/h145_wt_build.log 2>&1)
+          W1=$(date +%s)
+          echo "WORKTREE_SWIFT_BUILD_SEC=$((W1 - W0))"
+          git worktree remove --force /tmp/h145_wt
+
+          IO_DIR="$PWD/.heavy145_io"
+          rm -rf "$IO_DIR"
+          mkdir -p "$IO_DIR"
+          dd if=/dev/urandom of="$IO_DIR/src.bin" bs=1048576 count=32 2>/dev/null
+          ORIG_SHA=$(shasum -a 256 "$IO_DIR/src.bin" | awk '{print $1}')
+
+          Z0=$(date +%s)
+          zstd -q -3 "$IO_DIR/src.bin" -o "$IO_DIR/src.bin.zst"
+          zstd -q -d "$IO_DIR/src.bin.zst" -o "$IO_DIR/out_zst.bin"
+          Z1=$(date +%s)
+          ZST_SHA=$(shasum -a 256 "$IO_DIR/out_zst.bin" | awk '{print $1}')
+          echo "ZSTD_32M_SEC=$((Z1 - Z0)) ZSTD_SHA_MATCH=$([ "$ORIG_SHA" = "$ZST_SHA" ] && echo YES || echo NO)"
+          test "$ORIG_SHA" = "$ZST_SHA"
+
+          G0=$(date +%s)
+          gzip -c "$IO_DIR/src.bin" > "$IO_DIR/src.bin.gz"
+          gzip -dc "$IO_DIR/src.bin.gz" > "$IO_DIR/out_gz.bin"
+          G1=$(date +%s)
+          GZ_SHA=$(shasum -a 256 "$IO_DIR/out_gz.bin" | awk '{print $1}')
+          echo "GZIP_32M_SEC=$((G1 - G0)) GZIP_SHA_MATCH=$([ "$ORIG_SHA" = "$GZ_SHA" ] && echo YES || echo NO)"
+          test "$ORIG_SHA" = "$GZ_SHA"
+
+          rm -rf "$IO_DIR"
+          echo "heavy-145 worktree and 32MiB zstd/gzip OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_145_WORKTREE_OK=YES"
