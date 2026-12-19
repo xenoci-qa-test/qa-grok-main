@@ -1,0 +1,119 @@
+name: grok-heavy-78-go-cgo-race-python-venv-gitlfs-ssl
+
+on:
+  workflow_dispatch:
+
+jobs:
+  go-cgo-venv-gitlfs-ssl:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Runner environment and mount check
+        run: |
+          set -euo pipefail
+          echo "UNAME=$(uname -a)"
+          echo "SW_VERS=$(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+          echo "PWD_P=$(pwd -P)"
+          echo "MOUNT_DISK=$(mount | grep -E 'xenoci|disk1s2' || true)"
+
+      - name: Go CGO and race detector test
+        run: |
+          set -euo pipefail
+          if ! command -v go >/dev/null 2>&1; then
+            echo "GO_VER=MISSING"
+            exit 0
+          fi
+          echo "GO_VER=$(go version)"
+          mkdir -p /tmp/qa-go-race
+          python3 -c '
+          import pathlib
+          p = pathlib.Path("/tmp/qa-go-race")
+          (p / "go.mod").write_text("module qagotest\n\ngo 1.22\n")
+          (p / "cgo_test.go").write_text("""package qagotest
+
+          /*
+          int add_c(int a, int b) { return a + b; }
+          */
+          import "C"
+          import (
+          \t"sync"
+          \t"testing"
+          )
+
+          func TestCgoAndRace(t *testing.T) {
+          \tif got := int(C.add_c(20, 22)); got != 42 {
+          \t\tt.Fatalf("want 42, got %d", got)
+          \t}
+          \tvar mu sync.Mutex
+          \tsum := 0
+          \tvar wg sync.WaitGroup
+          \tfor i := 0; i < 8; i++ {
+          \t\twg.Add(1)
+          \t\tgo func(n int) {
+          \t\t\tdefer wg.Done()
+          \t\t\tmu.Lock()
+          \t\t\tsum += n
+          \t\t\tmu.Unlock()
+          \t\t}(i)
+          \t}
+          \twg.Wait()
+          \tif sum != 28 {
+          \t\tt.Fatalf("want 28, got %d", sum)
+          \t}
+          }
+          """)
+          '
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          (cd /tmp/qa-go-race && CGO_ENABLED=1 go test -v -race ./...)
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "GO_CGO_RACE_MS=$((END_MS - START_MS))"
+          echo "GO_CGO_RACE_OK=YES"
+
+      - name: Python venv on workspace disk
+        run: |
+          set -euo pipefail
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          python3 -m venv .qa-venv-78
+          .qa-venv-78/bin/python -c 'import sys, ssl; print("VENV_PY=" + sys.executable); print("VENV_SSL=" + ssl.OPENSSL_VERSION)'
+          echo "VENV_PIP=$(.qa-venv-78/bin/pip --version)"
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          rm -rf .qa-venv-78
+          echo "PY_VENV_MS=$((END_MS - START_MS))"
+          echo "PY_VENV_OK=YES"
+
+      - name: Git LFS Ruby Bundler and TLS audit
+        run: |
+          set -euo pipefail
+          for tool in git-lfs ruby gem bundle openssl curl; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              VER=$("$tool" --version 2>&1 | awk 'NR==1{print; exit}')
+              echo "TOOL_${tool}=FOUND:${VER}"
+            else
+              echo "TOOL_${tool}=MISSING"
+            fi
+          done
+          if command -v git-lfs >/dev/null 2>&1; then
+            mkdir -p /tmp/qa-lfs-repo
+            (
+              cd /tmp/qa-lfs-repo
+              git init -q
+              git config user.name "qa"
+              git config user.email "qa@example.com"
+              git lfs install --local >/dev/null
+              git lfs track "*.bin" >/dev/null
+              python3 -c 'open("blob.bin", "wb").write(b"X" * 65536)'
+              git add .gitattributes blob.bin
+              git commit -q -m "lfs test"
+              git lfs ls-files
+            )
+            rm -rf /tmp/qa-lfs-repo
+            echo "GIT_LFS_LOCAL_OK=YES"
+          fi
+          HTTP_CODE=$(curl -fsS -o /dev/null -w '%{http_code}' https://api.github.com/zen)
+          echo "GITHUB_TLS_HTTP=${HTTP_CODE}"
+          ROOT_CERTS=$(security find-certificate -a /System/Library/Keychains/SystemRootCertificates.keychain | grep -c 'BEGIN CERTIFICATE' || true)
+          echo "SYSTEM_ROOT_CERTS=${ROOT_CERTS}"
+          echo "HEAVY_78_ALL_OK=YES"
