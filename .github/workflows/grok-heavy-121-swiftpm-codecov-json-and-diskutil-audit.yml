@@ -1,0 +1,66 @@
+name: grok-heavy-121-swiftpm-codecov-json-and-diskutil-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swiftpm-codecov-json:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift test with code coverage and parse show-codecov-path JSON
+        run: |
+          set -eu
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --enable-code-coverage
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFTPM_COV_TEST_MS=$((E1 - S1))"
+
+          COV_JSON=$(swift test --show-codecov-path)
+          echo "COV_JSON_PATH=$COV_JSON"
+          test -f "$COV_JSON"
+          echo "COV_JSON_BYTES=$(wc -c < "$COV_JSON" | tr -d ' ')"
+          echo "COV_LINES_PCT=$(jq -r '.data[0].totals.lines.percent' "$COV_JSON")"
+          echo "COV_FUNCS_PCT=$(jq -r '.data[0].totals.functions.percent' "$COV_JSON")"
+          echo "COV_FILES_COUNT=$(jq -r '.data[0].files | length' "$COV_JSON")"
+
+          {
+            echo "## heavy-121 swiftpm codecov"
+            echo "- lines: $(jq -r '.data[0].totals.lines.percent' "$COV_JSON")%"
+            echo "- functions: $(jq -r '.data[0].totals.functions.percent' "$COV_JSON")%"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_121_CODECOV_OK=YES"
+
+  swift-cli-release-strip-and-diskutil-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Build strip adhoc-sign Swift CLI executable and inspect diskutil image
+        run: |
+          set -eu
+          echo "OS_PRODUCT=$(sw_vers -productVersion)"
+          echo "LAUNCHCTL_MGR=$(launchctl managername || true)"
+          diskutil image 2>&1 | head -n 20 || true
+
+          rm -rf /tmp/qa121-cli
+          mkdir -p /tmp/qa121-cli
+          cd /tmp/qa121-cli
+          swift package init --type executable --name QA121CLI
+          printf 'import Foundation\nprint("QA121_CLI_OUT=" + String(ProcessInfo.processInfo.processorCount))\n' > Sources/main.swift
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_CLI_REL_MS=$((E1 - S1))"
+
+          BIN_PATH="$(swift build -c release --show-bin-path)/QA121CLI"
+          echo "BEFORE_STRIP_BYTES=$(wc -c < "$BIN_PATH" | tr -d ' ')"
+          strip "$BIN_PATH"
+          codesign --force --sign - "$BIN_PATH"
+          codesign --verify --strict "$BIN_PATH"
+          echo "AFTER_STRIP_BYTES=$(wc -c < "$BIN_PATH" | tr -d ' ')"
+          "$BIN_PATH"
+          echo "HEAVY_121_CLI_OK=YES"
