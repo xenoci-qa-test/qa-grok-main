@@ -1,0 +1,90 @@
+name: grok-heavy-221-3way-sticky-2hit-cache-and-asan
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Write sticky marker and run pass1 swift build
+        run: |
+          set -euo pipefail
+          printf '%s\n' "h221-pass1-${GITHUB_RUN_ID}" > .h221-sticky-marker
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "PASS1_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "PASS1_OK=YES"
+
+  sticky-pass2:
+    needs: [sticky-pass1]
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Check sticky marker and build dir then run pass2 swift build
+        run: |
+          set -euo pipefail
+          if [ -f .h221-sticky-marker ]; then
+            printf '%s\n' "STICKY_MARKER_HIT=YES"
+          else
+            printf '%s\n' "STICKY_MARKER_HIT=NO"
+          fi
+          if [ -d .build ]; then
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=YES"
+          else
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=NO"
+          fi
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "PASS2_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "PASS2_OK=YES"
+
+  actions-cache-v4-recheck:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore or save actions cache v4
+        uses: actions/cache@v4
+        with:
+          path: .h221-cache
+          key: h221-cache-${{ github.run_id }}
+
+      - name: Populate cache directory
+        run: |
+          set -euo pipefail
+          mkdir -p .h221-cache
+          printf '%s\n' "h221-cache-payload-${GITHUB_RUN_ID}" > .h221-cache/data.txt
+          printf '%s\n' "CACHE_POPULATED=YES"
+
+  swift-asan-and-parallel-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run SwiftPM ASan and parallel tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize=address
+          T1=$(date +%s)
+          printf '%s\n' "ASAN_TEST_SEC=$((T1 - T0))"
+
+          T2=$(date +%s)
+          swift test --parallel
+          T3=$(date +%s)
+          printf '%s\n' "PAR_TEST_SEC=$((T3 - T2))"
+          printf '%s\n' "HEAVY_221_ASAN_OK=YES"
