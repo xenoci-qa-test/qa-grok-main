@@ -1,0 +1,73 @@
+name: grok-heavy-169-3way-ubsan-worktree-cmake
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-ubsan-and-package-inspect:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Swift UBSan tests and inspect package metadata
+        run: |
+          set -euo pipefail
+          PKG_NAME=$(swift package dump-package | jq -r '.name')
+          TARGET_CNT=$(swift package describe --type json | jq -r '.targets | length')
+          echo "PKG_NAME=$PKG_NAME TARGET_CNT=$TARGET_CNT"
+          test -n "$PKG_NAME"
+          test "$TARGET_CNT" -gt 0
+          T0=$(date +%s)
+          swift test --sanitize=undefined
+          T1=$(date +%s)
+          echo "SWIFT_UBSAN_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_169_UBSAN_OK=YES"
+
+  git-worktree-tmp-build:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Create detached worktree in tmp and run Swift build and test
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h169_wt
+          git worktree add --detach /tmp/h169_wt HEAD
+          cd /tmp/h169_wt
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          echo "TMP_WT_BUILD_SEC=$((T1 - T0))"
+          T2=$(date +%s)
+          swift test
+          T3=$(date +%s)
+          echo "TMP_WT_TEST_SEC=$((T3 - T2))"
+          cd "$GITHUB_WORKSPACE"
+          git worktree remove --force /tmp/h169_wt
+          echo "HEAVY_169_WT_OK=YES"
+
+  cmake-c17-and-python-venv:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Build C17 static lib with CMake Ninja and run Python venv check
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h169_cmake/src
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(h169 C)' 'set(CMAKE_C_STANDARD 17)' 'add_library(calc STATIC src/calc.c)' 'add_executable(calc_test src/main.c)' 'target_link_libraries(calc_test PRIVATE calc)' 'enable_testing()' 'add_test(NAME calc_ok COMMAND calc_test)' > /tmp/h169_cmake/CMakeLists.txt
+          printf '%s\n' 'int add_vals(int a, int b) { return a + b; }' > /tmp/h169_cmake/src/calc.c
+          printf '%s\n' '#include <stdio.h>' 'int add_vals(int a, int b);' 'int main(void) { int r = add_vals(19, 23); printf("C17_SUM=%d\n", r); return r == 42 ? 0 : 1; }' > /tmp/h169_cmake/src/main.c
+          T0=$(date +%s)
+          cmake -S /tmp/h169_cmake -B /tmp/h169_cmake/build -G Ninja
+          cmake --build /tmp/h169_cmake/build
+          ctest --test-dir /tmp/h169_cmake/build --output-on-failure
+          T1=$(date +%s)
+          echo "CMAKE_C17_SEC=$((T1 - T0))"
+          python3 -m venv /tmp/h169_venv
+          printf '%s\n' 'import hashlib' 'from concurrent.futures import ThreadPoolExecutor' 'def work(i): return hashlib.sha256((f"h169-{i}" * 1000).encode()).hexdigest()' 'with ThreadPoolExecutor(max_workers=4) as ex: res = list(ex.map(work, range(400)))' 'print(f"VENV_HASH_COUNT={len(res)}")' 'assert len(res) == 400' > /tmp/h169_venv/bench.py
+          /tmp/h169_venv/bin/python /tmp/h169_venv/bench.py
+          echo "HEAVY_169_CMAKE_VENV_OK=YES"
