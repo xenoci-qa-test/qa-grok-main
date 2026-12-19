@@ -1,0 +1,71 @@
+name: grok-heavy-151-swift-junit-and-headless-codesign
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-warnings-as-errors-and-junit-xml:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with warnings-as-errors and validate JUnit XML output
+        run: |
+          set -eu
+          B0=$(date +%s)
+          swift build -Xswiftc -warnings-as-errors >/tmp/h151_wae.log 2>&1
+          B1=$(date +%s)
+          echo "SWIFT_WAE_BUILD_SEC=$((B1 - B0))"
+
+          rm -f /tmp/h151_junit.xml
+          T0=$(date +%s)
+          swift test --xunit-output /tmp/h151_junit.xml >/tmp/h151_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_JUNIT_TEST_SEC=$((T1 - T0))"
+
+          test -f /tmp/h151_junit.xml
+          xmllint --noout /tmp/h151_junit.xml
+          TESTCASES=$(grep -c '<testcase ' /tmp/h151_junit.xml || true)
+          echo "JUNIT_XML_VALID=YES JUNIT_TESTCASES=$TESTCASES"
+          test "$TESTCASES" -ge 1
+
+          echo "heavy-151 Swift WAE and JUnit XML ($TESTCASES cases) OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_151_SWIFT_JUNIT_OK=YES"
+
+  headless-keychain-codesign-and-exec:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test headless temporary keychain import codesign verify and run
+        run: |
+          set -eu
+          KC="/tmp/h151.keychain-db"
+          trap 'security delete-keychain "$KC" 2>/dev/null || true' EXIT
+          rm -rf /tmp/h151_sign "$KC"
+          mkdir -p /tmp/h151_sign
+
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=H151 Temp Signer\n[ext]\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=codeSigning\n' > /tmp/h151_sign/cert.cnf
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config /tmp/h151_sign/cert.cnf -keyout /tmp/h151_sign/key.pem -out /tmp/h151_sign/cert.pem >/dev/null 2>&1
+          /usr/bin/openssl pkcs12 -export -inkey /tmp/h151_sign/key.pem -in /tmp/h151_sign/cert.pem -passout pass:h151p12 -out /tmp/h151_sign/id.p12
+
+          security create-keychain -p h151pass "$KC"
+          security set-keychain-settings -t 3600 -u "$KC"
+          security unlock-keychain -p h151pass "$KC"
+          security import /tmp/h151_sign/id.p12 -k "$KC" -P h151p12 -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k h151pass "$KC" >/dev/null
+
+          printf '#include <stdio.h>\nint main(void){ puts("SIGNED_BIN_RUN_OK=YES"); return 0; }\n' > /tmp/h151_sign/main.c
+          clang /tmp/h151_sign/main.c -o /tmp/h151_sign/h151_bin
+
+          codesign --force --keychain "$KC" --sign "H151 Temp Signer" /tmp/h151_sign/h151_bin
+          codesign --verify --strict --verbose=2 /tmp/h151_sign/h151_bin 2>&1
+          /tmp/h151_sign/h151_bin
+
+          security delete-keychain "$KC"
+          echo "heavy-151 headless keychain codesign and exec OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_151_CODESIGN_OK=YES"
