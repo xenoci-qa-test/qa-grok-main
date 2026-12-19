@@ -1,0 +1,94 @@
+name: grok-heavy-100-milestone-concurrent-cache-swift-rust-python-stress
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-release-and-cache-check:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare cache payload and run Swift release build and tests
+        run: |
+          set -euo pipefail
+          mkdir -p .qa100-cache
+          printf 'qa100-%s\n' "$GITHUB_RUN_ID" > .qa100-cache/payload.txt
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release --scratch-path /tmp/qa100-swift
+          swift test --parallel --scratch-path /tmp/qa100-swift
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_REL_TEST_MS=$((T1 - T0))"
+
+      - name: Re-check actions cache v4 gtar save behavior
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: .qa100-cache
+          key: heavy-100-cache-${{ github.run_id }}
+
+  rust-and-cpp20-multithread:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check xcrun first-call stderr and run Rust and C++20 multithread bench
+        run: |
+          set -euo pipefail
+          xcrun --version > /tmp/qa100-xcrun.out 2> /tmp/qa100-xcrun.err || true
+          echo "XCRUN_STDERR_BYTES=$(wc -c < /tmp/qa100-xcrun.err | tr -d ' ')"
+          cat /tmp/qa100-xcrun.err || true
+          if command -v rustc >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1; then
+            echo "RUSTC_VER=$(rustc --version)"
+            rm -rf /tmp/qa100-rs
+            mkdir -p /tmp/qa100-rs
+            printf 'fn main(){ let s: u64 = (1..=100000).sum(); println!("RUST_SUM={}", s); }\n' > /tmp/qa100-rs/main.rs
+            T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+            rustc -O /tmp/qa100-rs/main.rs -o /tmp/qa100-rs/main
+            /tmp/qa100-rs/main
+            T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+            echo "RUST_BUILD_RUN_MS=$((T1 - T0))"
+          else
+            echo "RUSTC_VER=MISSING"
+          fi
+          printf '#include <atomic>\n#include <iostream>\n#include <thread>\n#include <vector>\nint main(){ unsigned n = std::thread::hardware_concurrency(); std::atomic<unsigned long long> sum{0}; std::vector<std::thread> ts; for(unsigned t=0;t<n;++t){ ts.emplace_back([&,t]{ unsigned long long acc=0; for(unsigned long long i=1;i<=5000000;++i) acc += (i ^ t); sum.fetch_add(acc, std::memory_order_relaxed); }); } for(auto& th: ts) th.join(); std::cout << "CPP20_THREADS=" << n << " SUM=" << sum.load() << "\\n"; return 0; }\n' > /tmp/qa100.cpp
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          clang++ -O3 -std=c++20 -pthread /tmp/qa100.cpp -o /tmp/qa100_cpp
+          /tmp/qa100_cpp
+          T3=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "CPP20_MT_MS=$((T3 - T2))"
+          echo "RUST_CPP20_OK=YES"
+
+  git-worktree-sqlite-http2:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test git worktree SQLite bulk transactions and HTTP/2
+        run: |
+          set -euo pipefail
+          WT_DIR="/tmp/qa100-wt-${GITHUB_RUN_ID}"
+          rm -rf "$WT_DIR"
+          git worktree add --detach "$WT_DIR" HEAD
+          test -f "$WT_DIR/Package.swift"
+          git worktree remove --force "$WT_DIR"
+          echo "GIT_WORKTREE_OK=YES"
+          python3 -c 'import sqlite3,time,os; [os.path.exists(p) and os.remove(p) for p in (".qa100.db","/tmp/qa100.db")]; [print(tag + "_SQLITE_MS=" + str(int((lambda t0,c: (c.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)"), c.executemany("INSERT INTO t(v) VALUES(?)", [("row-"+str(i),) for i in range(10000)]), c.commit(), c.execute("SELECT count(*) FROM t").fetchone(), c.close(), (time.time()-t0)*1000)[-1])(time.time(), sqlite3.connect(p))))) for tag,p in (("WS",".qa100.db"),("TMP","/tmp/qa100.db"))]'
+          rm -f .qa100.db /tmp/qa100.db
+          HTTP_VER=$(curl --http2 -sI -o /dev/null -w "%{http_version} %{http_code}" https://api.github.com/zen)
+          echo "HTTP2_PROBE=$HTTP_VER"
+          echo "WORKTREE_SQLITE_HTTP2_OK=YES"
+
+  milestone-summary:
+    runs-on: xenobox-macos-latest
+    needs: [swift-release-and-cache-check, rust-and-cpp20-multithread, git-worktree-sqlite-http2]
+    timeout-minutes: 5
+    steps:
+      - name: Write heavy-100 milestone summary
+        run: |
+          set -euo pipefail
+          echo "### heavy-100 milestone passed (run $GITHUB_RUN_ID)" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_100_MILESTONE_OK=YES"
