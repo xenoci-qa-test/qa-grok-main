@@ -1,0 +1,93 @@
+name: grok-heavy-235-3way-xenocisticky-cache-ubsan-tools
+
+on:
+  workflow_dispatch:
+
+jobs:
+  actions-cache-v4-xenocisticky:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore or save actions cache v4
+        id: cache-v4
+        uses: actions/cache@v4
+        with:
+          path: .h235-cache
+          key: h235-cache-${{ github.run_id }}
+
+      - name: Inspect workspace paths and populate cache
+        run: |
+          set -euo pipefail
+          printf '%s\n' "WS_PWD=$(pwd)"
+          printf '%s\n' "WS_REAL=$(pwd -P)"
+          mkdir -p .h235-cache
+          printf '%s\n' "run=${{ github.run_id }}" > .h235-cache/marker.txt
+          ls -la .h235-cache
+          printf '%s\n' "CACHE_HIT=${{ steps.cache-v4.outputs.cache-hit }}"
+          printf '%s\n' "HEAVY_235_CACHE_OK=YES"
+
+  swift-ubsan-and-release-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift UBSan and Release tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize undefined
+          T1=$(date +%s)
+          printf '%s\n' "UBSAN_TEST_SEC=$((T1 - T0))"
+
+          T2=$(date +%s)
+          swift test -c release
+          T3=$(date +%s)
+          printf '%s\n' "REL_TEST_SEC=$((T3 - T2))"
+          printf '%s\n' "HEAVY_235_UBSAN_OK=YES"
+
+  cmake-ninja-swiftlint-and-xcbeautify:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build CMake Ninja CTest and check SwiftLint xcbeautify
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h235-cmake/src /tmp/h235-cmake/build
+          printf '%s\n' \
+            'cmake_minimum_required(VERSION 3.20)' \
+            'project(h235 C)' \
+            'enable_testing()' \
+            'add_executable(h235_bin main.c)' \
+            'add_test(NAME h235_smoke COMMAND h235_bin)' \
+            > /tmp/h235-cmake/src/CMakeLists.txt
+          printf '%s\n' \
+            '#include <stdio.h>' \
+            'int main(void) { puts("H235_CMAKE_OK"); return 0; }' \
+            > /tmp/h235-cmake/src/main.c
+
+          T0=$(date +%s)
+          cmake -S /tmp/h235-cmake/src -B /tmp/h235-cmake/build -G Ninja
+          cmake --build /tmp/h235-cmake/build
+          ctest --test-dir /tmp/h235-cmake/build --output-on-failure
+          T1=$(date +%s)
+          printf '%s\n' "CMAKE_NINJA_SEC=$((T1 - T0))"
+          printf '%s\n' "CTEST_OK=YES"
+
+          LINT_VER=$(swiftlint --version | awk 'NR==1{print}')
+          XC_VER=$(xcbeautify --version | awk 'NR==1{print}')
+          printf '%s\n' "LINT_VER=$LINT_VER"
+          printf '%s\n' "XC_VER=$XC_VER"
+
+          T2=$(date +%s)
+          swift test 2>&1 | xcbeautify
+          T3=$(date +%s)
+          printf '%s\n' "PIPE_SEC=$((T3 - T2))"
+          printf '%s\n' "HEAVY_235_TOOLS_OK=YES"
