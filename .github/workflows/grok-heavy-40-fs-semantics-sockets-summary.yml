@@ -1,0 +1,122 @@
+name: grok-heavy-40-fs-semantics-sockets-summary
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fs-sockets-registry:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare filesystem semantics (/tmp vs .xenoci-disk workspace)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, socket, subprocess, threading
+
+          def test_dir(label, base):
+              os.makedirs(base, exist_ok=True)
+              res = {}
+              # 1. Case sensitivity
+              p1 = os.path.join(base, "CaseTest.txt")
+              p2 = os.path.join(base, "casetest.txt")
+              open(p1, "w").write("upper")
+              res["case_sensitive"] = not os.path.exists(p2)
+
+              # 2. Hardlink
+              hl = os.path.join(base, "hardlink.txt")
+              try:
+                  os.link(p1, hl)
+                  res["hardlink"] = (os.stat(p1).st_ino == os.stat(hl).st_ino)
+              except Exception as e:
+                  res["hardlink"] = f"ERR:{e}"
+
+              # 3. Symlink
+              sl = os.path.join(base, "symlink.txt")
+              try:
+                  os.symlink(p1, sl)
+                  res["symlink"] = (open(sl).read() == "upper")
+              except Exception as e:
+                  res["symlink"] = f"ERR:{e}"
+
+              # 4. xattr
+              try:
+                  subprocess.run(["xattr", "-w", "com.xenoci.qa", "v40", p1], check=True)
+                  val = subprocess.check_output(["xattr", "-p", "com.xenoci.qa", p1], text=True).strip()
+                  res["xattr"] = (val == "v40")
+              except Exception as e:
+                  res["xattr"] = f"ERR:{e}"
+
+              # 5. FIFO
+              fifo = os.path.join(base, "qa.fifo")
+              try:
+                  os.mkfifo(fifo)
+                  got = []
+                  def reader():
+                      with open(fifo, "r") as f:
+                          got.append(f.read())
+                  t = threading.Thread(target=reader)
+                  t.start()
+                  with open(fifo, "w") as f:
+                      f.write("fifo-ok")
+                  t.join(timeout=3)
+                  res["fifo"] = (got == ["fifo-ok"])
+              except Exception as e:
+                  res["fifo"] = f"ERR:{e}"
+
+              # 6. AF_UNIX socket
+              sock_path = os.path.join(base, "s.sock")
+              res["sock_path_len"] = len(sock_path)
+              try:
+                  srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  srv.bind(sock_path)
+                  srv.listen(1)
+                  cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  cli.connect(sock_path)
+                  conn, _ = srv.accept()
+                  cli.sendall(b"ping")
+                  msg = conn.recv(16)
+                  conn.close(); cli.close(); srv.close()
+                  res["af_unix"] = (msg == b"ping")
+              except Exception as e:
+                  res["af_unix"] = f"ERR:{e}"
+
+              print(f"FS_{label}={res}")
+
+          test_dir("TMP", "/tmp/qa40-fs")
+          test_dir("WS", os.path.join(os.getcwd(), ".qa40-fs"))
+          PY
+          rm -rf /tmp/qa40-fs .qa40-fs
+          echo "FS_SEMANTICS_DONE=YES"
+
+      - name: Verify GITHUB_ENV, GITHUB_PATH, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY
+        id: meta
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa40-bin
+          printf '#!/bin/sh\necho QA40_BIN_OK\n' > /tmp/qa40-bin/qa40-tool
+          chmod +x /tmp/qa40-bin/qa40-tool
+          echo "/tmp/qa40-bin" >> "$GITHUB_PATH"
+          echo "QA40_ENV_VAL=hello_xenobox" >> "$GITHUB_ENV"
+          echo "result_code=4040" >> "$GITHUB_OUTPUT"
+          echo "### QA-40 Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Checked FS semantics and runner metadata" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Confirm propagated env/path/output & probe package registries
+        run: |
+          set -euo pipefail
+          test "${QA40_ENV_VAL}" = "hello_xenobox"
+          test "${{ steps.meta.outputs.result_code }}" = "4040"
+          test "$(qa40-tool)" = "QA40_BIN_OK"
+          echo "GITHUB_META_OK=YES"
+
+          for url in \
+            "https://api.github.com/zen" \
+            "https://pypi.org/simple/" \
+            "https://registry.npmjs.org/-/ping" \
+            "https://index.crates.io/config.json" \
+            "https://ghcr.io/v2/"; do
+            INFO="$(curl -sS -o /dev/null --max-time 10 -w "code=%{http_code} http=%{http_version} dns=%{time_namelookup}s tls=%{time_appconnect}s ttfb=%{time_starttransfer}s" "$url" || echo "ERR")"
+            echo "REG ${url} -> ${INFO}"
+          done
+          echo "REGISTRY_PROBE_OK=YES"
