@@ -1,0 +1,79 @@
+name: grok-heavy-159-cache-local-2pass-and-swift
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pass1-cache-local-save:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore or save workspace-local cache pass 1
+        id: local-cache-1
+        uses: actions/cache@v4
+        with:
+          path: .h159_cache
+          key: h159-local-${{ github.run_id }}
+      - name: Populate workspace-local cache and build QACore
+        run: |
+          set -euo pipefail
+          echo "PASS1_CACHE_HIT=${{ steps.local-cache-1.outputs.cache-hit }}"
+          mkdir -p .h159_cache
+          dd if=/dev/urandom of=.h159_cache/data.bin bs=1048576 count=4 2>/dev/null
+          shasum -a 256 .h159_cache/data.bin | awk '{print $1}' > .h159_cache/sha.txt
+          echo "PASS1_SHA=$(cat .h159_cache/sha.txt)"
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          echo "PASS1_SWIFT_BUILD_SEC=$((T1 - T0))"
+
+  pass2-cache-local-restore:
+    needs: pass1-cache-local-save
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore workspace-local cache pass 2
+        id: local-cache-2
+        uses: actions/cache@v4
+        with:
+          path: .h159_cache
+          key: h159-local-${{ github.run_id }}
+      - name: Verify restored workspace-local cache
+        run: |
+          set -euo pipefail
+          echo "PASS2_CACHE_HIT=${{ steps.local-cache-2.outputs.cache-hit }}"
+          if [ -f .h159_cache/data.bin ] && [ -f .h159_cache/sha.txt ]; then
+            echo "CACHE_FILE_PRESENT=YES"
+            WANT=$(cat .h159_cache/sha.txt)
+            GOT=$(shasum -a 256 .h159_cache/data.bin | awk '{print $1}')
+            echo "PASS2_WANT_SHA=$WANT"
+            echo "PASS2_GOT_SHA=$GOT"
+            echo "CACHE_SHA_MATCH=$( [ "$WANT" = "$GOT" ] && echo YES || echo NO )"
+            test "$WANT" = "$GOT"
+          else
+            echo "CACHE_FILE_PRESENT=NO"
+            echo "CACHE_SHA_MATCH=NO"
+          fi
+          echo "HEAVY_159_PASS2_DONE=YES"
+
+  swift-parallel-release-and-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release and run 4-worker Swift tests
+        run: |
+          set -euo pipefail
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          echo "PWD_P=$(pwd -P)"
+          T0=$(date +%s)
+          swift build -c release
+          T1=$(date +%s)
+          echo "RELEASE_BUILD_SEC=$((T1 - T0))"
+          T2=$(date +%s)
+          swift test --parallel --num-workers 4
+          T3=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T3 - T2))"
+          echo "HEAVY_159_SWIFT_OK=YES"
