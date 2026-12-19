@@ -1,0 +1,104 @@
+name: grok-heavy-241-3way-symgraph-fixed-cache-tsan-xcf
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-symgraph-fixed-and-cov:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Dump symbol graph and run parallel coverage tests
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          swift package dump-symbol-graph
+          T1="$(date +%s)"
+          printf 'SYMGRAPH_SEC=%s\n' "$((T1 - T0))"
+          SG_COUNT="$(find .build -name '*.symbols.json' | wc -l | tr -d ' ')"
+          printf 'SYMGRAPH_FILES=%s\n' "$SG_COUNT"
+          test "$SG_COUNT" -ge 1
+          FIRST_SG="$(find .build -name '*.symbols.json' | sort | awk 'NR==1{print}')"
+          printf 'FIRST_SG_PATH=%s\n' "$FIRST_SG"
+          SYM_COUNT="$(jq '.symbols | length' "$FIRST_SG")"
+          printf 'FIRST_SG_SYMBOLS=%s\n' "$SYM_COUNT"
+          T2="$(date +%s)"
+          swift test --parallel --enable-code-coverage
+          T3="$(date +%s)"
+          printf 'COV_TEST_SEC=%s\n' "$((T3 - T2))"
+          COV_PATH="$(swift test --show-codecov-path)"
+          test -f "$COV_PATH"
+          COV_PCT="$(jq -r '.data[0].totals.lines.percent' "$COV_PATH")"
+          printf 'COV_LINE_PCT=%s\n' "$COV_PCT"
+          printf 'SYMGRAPH_COV_OK=YES\n'
+
+  actions-cache-v4-recheck:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore actions cache v4
+        uses: actions/cache@v4
+        with:
+          path: .h241-cache
+          key: h241-cache-${{ runner.os }}-${{ github.run_id }}
+
+      - name: Populate cache payload and record workspace paths
+        run: |
+          set -euo pipefail
+          printf 'WS_PWD=%s\n' "$PWD"
+          printf 'WS_REAL=%s\n' "$(pwd -P)"
+          mkdir -p .h241-cache
+          dd if=/dev/urandom of=.h241-cache/blob.bin bs=1048576 count=4 status=none
+          printf 'CACHE_PAYLOAD_BYTES=%s\n' "$(stat -f%z .h241-cache/blob.bin)"
+          printf 'CACHE_PREP_OK=YES\n'
+
+  swift-tsan-release-and-xcframework:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift TSan, release build, and create XCFramework
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          swift test --sanitize=thread
+          T1="$(date +%s)"
+          printf 'TSAN_TEST_SEC=%s\n' "$((T1 - T0))"
+          T2="$(date +%s)"
+          swift build -c release
+          T3="$(date +%s)"
+          printf 'REL_BUILD_SEC=%s\n' "$((T3 - T2))"
+          WORK="/tmp/h241-xcf"
+          ART="/tmp/h241-xcf-art"
+          rm -rf "$WORK" "$ART"
+          mkdir -p "$WORK/include" "$ART"
+          printf '%s\n' 'int qa_add(int a, int b);' > "$WORK/include/qa_math.h"
+          printf '%s\n' 'int qa_add(int a, int b) { return a + b; }' > "$WORK/qa_math.c"
+          T4="$(date +%s)"
+          clang -c -O2 "$WORK/qa_math.c" -o "$WORK/qa_math.o"
+          ar rcs "$WORK/libqa_math.a" "$WORK/qa_math.o"
+          xcodebuild -create-xcframework \
+            -library "$WORK/libqa_math.a" \
+            -headers "$WORK/include" \
+            -output "$WORK/QAMath.xcframework"
+          T5="$(date +%s)"
+          printf 'XCF_SEC=%s\n' "$((T5 - T4))"
+          plutil -lint "$WORK/QAMath.xcframework/Info.plist"
+          ditto -c -k --keepParent "$WORK/QAMath.xcframework" "$ART/QAMath.xcframework.zip"
+          printf 'XCF_ZIP_BYTES=%s\n' "$(stat -f%z "$ART/QAMath.xcframework.zip")"
+          printf 'HEAVY_241_XCF_OK=YES\n'
+
+      - name: Upload XCFramework artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h241-xcframework
+          path: /tmp/h241-xcf-art
+          retention-days: 1
