@@ -1,0 +1,126 @@
+name: grok-heavy-247-dylib-fixed-matrix-cancel-and-32mb-recovery
+
+on:
+  workflow_dispatch:
+
+jobs:
+  clang-dylib-fixed-and-tools:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build dylib, verify symbols, and check CLI tools
+        run: |
+          set -euo pipefail
+          W="/tmp/h247-dylib"
+          rm -rf "$W"
+          mkdir -p "$W"
+          printf '%s\n' 'int qa_mul(int a, int b) { return a * b; }' > "$W/libqa.c"
+          printf '%s\n' '#include <stdio.h>' 'extern int qa_mul(int a, int b);' 'int main(void) { printf("%d\n", qa_mul(25, 51)); return 0; }' > "$W/main.c"
+          T0="$(date +%s)"
+          clang -dynamiclib -O2 "$W/libqa.c" -install_name "@rpath/libqa.dylib" -o "$W/libqa.dylib"
+          clang -O2 "$W/main.c" -L"$W" -lqa -Wl,-rpath,"$W" -o "$W/runner"
+          T1="$(date +%s)"
+          OUT="$("$W/runner")"
+          SYM_CNT="$(nm -gU "$W/libqa.dylib" | grep -c '_qa_mul')"
+          printf 'DYLIB_SEC=%s\n' "$((T1 - T0))"
+          printf 'DYLIB_OUT=%s\n' "$OUT"
+          printf 'SYM_COUNT=%s\n' "$SYM_CNT"
+          test "$OUT" = "1275"
+          test "$SYM_CNT" -ge 1
+          printf 'SWIFTLINT_VER=%s\n' "$(swiftlint version)"
+          printf 'XCBEAUTIFY_VER=%s\n' "$(xcbeautify --version)"
+          printf 'OPENSSL_VER=%s\n' "$(openssl version)"
+          printf 'TUIST_VER=%s\n' "$(tuist version)"
+          printf 'POD_VER=%s\n' "$(pod --version)"
+          printf 'DYLIB_TOOLS_OK=YES\n'
+
+  matrix-3way:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: true
+      matrix:
+        mode: [fast-pass, intentional-fail, slow-cancel]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Execute matrix mode
+        run: |
+          set -euo pipefail
+          MODE="${{ matrix.mode }}"
+          printf 'MATRIX_MODE=%s\n' "$MODE"
+          if [ "$MODE" = "fast-pass" ]; then
+            T0="$(date +%s)"
+            swift test
+            T1="$(date +%s)"
+            printf 'FAST_TEST_SEC=%s\n' "$((T1 - T0))"
+          elif [ "$MODE" = "intentional-fail" ]; then
+            sleep 25
+            printf 'INTENTIONAL_FAIL_EPOCH=%s\n' "$(date +%s)"
+            exit 1
+          else
+            i=1
+            while [ "$i" -le 120 ]; do
+              printf 'SLOW_TICK=%s\n' "$i"
+              sleep 1
+              i=$((i + 1))
+            done
+          fi
+
+  recovery-32mb-upload:
+    needs: [matrix-3way, clang-dylib-fixed-and-tools]
+    if: always() && needs.clang-dylib-fixed-and-tools.result == 'success' && needs.matrix-3way.result == 'failure'
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+      bytes: ${{ steps.gen.outputs.bytes }}
+    steps:
+      - name: Generate 32MiB recovery payload
+        id: gen
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h247-rec
+          dd if=/dev/urandom of=/tmp/h247-rec/recovery-32mb.bin bs=1048576 count=32 status=none
+          BYTES="$(stat -f%z /tmp/h247-rec/recovery-32mb.bin)"
+          SHA="$(shasum -a 256 /tmp/h247-rec/recovery-32mb.bin | awk '{print $1}')"
+          printf 'REC_UP_BYTES=%s\n' "$BYTES"
+          printf 'REC_UP_SHA=%s\n' "$SHA"
+          printf 'bytes=%s\n' "$BYTES" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 32MiB recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h247-recovery-32mb
+          path: /tmp/h247-rec/recovery-32mb.bin
+          retention-days: 1
+
+  recovery-32mb-verify:
+    needs: recovery-32mb-upload
+    if: always() && needs.recovery-32mb-upload.result == 'success'
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 32MiB recovery artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h247-recovery-32mb
+          path: /tmp/h247-dl
+
+      - name: Verify 32MiB recovery payload SHA256
+        run: |
+          set -euo pipefail
+          EXP_BYTES="${{ needs.recovery-32mb-upload.outputs.bytes }}"
+          EXP_SHA="${{ needs.recovery-32mb-upload.outputs.sha }}"
+          DL_BYTES="$(stat -f%z /tmp/h247-dl/recovery-32mb.bin)"
+          DL_SHA="$(shasum -a 256 /tmp/h247-dl/recovery-32mb.bin | awk '{print $1}')"
+          printf 'REC_DL_BYTES=%s\n' "$DL_BYTES"
+          printf 'REC_DL_SHA=%s\n' "$DL_SHA"
+          test "$DL_BYTES" = "$EXP_BYTES"
+          test "$DL_SHA" = "$EXP_SHA"
+          printf 'HEAVY_247_RECOVERY_OK=YES\n'
