@@ -1,0 +1,92 @@
+name: grok-heavy-193-3way-clean-rebuild-cache-and-sqlite-wal
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-clean-release-rebuild:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift package clean release build and release test
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift package show-dependencies --format json > /tmp/h193-deps.json
+          swift package clean
+          T0=$(date +%s)
+          swift build -c release
+          T1=$(date +%s)
+          swift test -c release
+          T2=$(date +%s)
+          printf '%s\n' "CLEAN_REL_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "REL_TEST_SEC=$((T2 - T1))"
+          printf '%s\n' "HEAVY_193_REL_OK=YES"
+
+  actions-cache-v4-home-path-check:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore cache under HOME
+        id: cache-home
+        uses: actions/cache@v4
+        with:
+          path: ~/h193-home-cache
+          key: h193-home-cache-${{ github.run_id }}
+
+      - name: Populate HOME cache payload and verify realpath
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/h193-home-cache
+          printf '%s\n' "h193-cache-payload-${GITHUB_RUN_ID}" > ~/h193-home-cache/token.txt
+          HOME_REAL=$(python3 -c 'import os; print(os.path.realpath(os.path.expanduser("~/h193-home-cache")))')
+          WS_REAL=$(python3 -c 'import os; print(os.path.realpath(os.environ["GITHUB_WORKSPACE"]))')
+          printf '%s\n' "HOME_REAL=$HOME_REAL"
+          printf '%s\n' "WS_REAL=$WS_REAL"
+          printf '%s\n' "HEAVY_193_CACHE_PREP_OK=YES"
+
+  sqlite-wal-multithread-stress:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Run SQLite WAL multi-threaded stress and integrity check
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h193-sqlite
+          mkdir -p /tmp/h193-sqlite
+          printf '%s\n' \
+            'import sqlite3, threading, time' \
+            'db = "/tmp/h193-sqlite/stress.db"' \
+            'conn = sqlite3.connect(db)' \
+            'conn.execute("PRAGMA journal_mode=WAL")' \
+            'conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, worker INT, val TEXT)")' \
+            'conn.commit()' \
+            'conn.close()' \
+            't0 = time.time()' \
+            'def worker(wid):' \
+            '    c = sqlite3.connect(db, timeout=30)' \
+            '    c.executemany("INSERT INTO items (worker, val) VALUES (?, ?)", [(wid, f"v-{wid}-{i}") for i in range(2500)])' \
+            '    c.commit()' \
+            '    c.close()' \
+            'threads = [threading.Thread(target=worker, args=(w,)) for w in range(4)]' \
+            'for t in threads: t.start()' \
+            'for t in threads: t.join()' \
+            'c = sqlite3.connect(db)' \
+            'cnt = c.execute("SELECT COUNT(*) FROM items").fetchone()[0]' \
+            'chk = c.execute("PRAGMA integrity_check").fetchone()[0]' \
+            'c.close()' \
+            'print(f"SQLITE_ROWS={cnt}")' \
+            'print(f"SQLITE_INTEGRITY={chk}")' \
+            'print(f"SQLITE_SEC={time.time() - t0:.2f}")' \
+            'assert cnt == 10000 and chk == "ok"' > /tmp/h193-sqlite/run.py
+
+          python3 /tmp/h193-sqlite/run.py
+          printf '%s\n' "HEAVY_193_SQLITE_OK=YES"
