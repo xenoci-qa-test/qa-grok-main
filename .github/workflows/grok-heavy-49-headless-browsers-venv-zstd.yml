@@ -1,0 +1,91 @@
+name: grok-heavy-49-headless-browsers-venv-zstd
+
+on:
+  workflow_dispatch:
+
+jobs:
+  headless-browsers-venv-zstd:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Test Headless Google Chrome JS rendering & screenshot + Firefox/Edge versions
+        run: |
+          set -euo pipefail
+          CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          FIREFOX="/Applications/Firefox.app/Contents/MacOS/firefox"
+          EDGE="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+
+          echo "CHROME_VER=$("$CHROME" --version)"
+          echo "FIREFOX_VER=$("$FIREFOX" --version)"
+          echo "EDGE_VER=$("$EDGE" --version)"
+
+          rm -rf /tmp/qa49
+          mkdir -p /tmp/qa49/www
+          cat <<'EOF' > /tmp/qa49/www/index.html
+          <!doctype html>
+          <html><body style="background:#112233;color:#fff;font-family:sans-serif">
+          <h1 id="out">BEFORE</h1>
+          <script>document.getElementById('out').textContent = 'JS_OK_49';</script>
+          </body></html>
+          EOF
+
+          python3 - <<'EOF'
+          import http.server, os, subprocess, threading, time
+
+          os.chdir("/tmp/qa49/www")
+          srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+          port = srv.server_address[1]
+          t = threading.Thread(target=srv.serve_forever, daemon=True)
+          t.start()
+
+          chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          url = f"http://127.0.0.1:{port}/index.html"
+
+          t0 = time.monotonic()
+          dom = subprocess.check_output(
+              [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--dump-dom", url],
+              stderr=subprocess.DEVNULL, text=True, timeout=30
+          )
+          dom_ms = int((time.monotonic() - t0) * 1000)
+          assert "JS_OK_49" in dom, "JS did not execute in headless Chrome"
+          print(f"CHROME_HEADLESS_DOM_OK=YES ms={dom_ms}")
+
+          shot = "/tmp/qa49/chrome.png"
+          t1 = time.monotonic()
+          subprocess.check_call(
+              [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--window-size=1280,720", f"--screenshot={shot}", url],
+              stderr=subprocess.DEVNULL, timeout=30
+          )
+          shot_ms = int((time.monotonic() - t1) * 1000)
+          srv.shutdown()
+          assert os.path.exists(shot) and os.path.getsize(shot) > 1000
+          print(f"CHROME_HEADLESS_SHOT_OK=YES bytes={os.path.getsize(shot)} ms={shot_ms}")
+          EOF
+
+      - name: Verify Python venv unittest discover and rsync+zstd symlink preservation
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa49/py /tmp/qa49/src/sub
+          python3 -m venv /tmp/qa49/py/venv
+          cat <<'EOF' > /tmp/qa49/py/test_basic.py
+          import sqlite3, unittest
+          class BasicTest(unittest.TestCase):
+              def test_sqlite(self):
+                  con = sqlite3.connect(":memory:")
+                  self.assertEqual(con.execute("SELECT 6*7").fetchone()[0], 42)
+          EOF
+          /tmp/qa49/py/venv/bin/python -m unittest discover -s /tmp/qa49/py -p "test_*.py" -v
+          echo "PYTHON_VENV_TEST_OK=YES"
+
+          printf '#!/bin/sh\necho ok49\n' > /tmp/qa49/src/run.sh
+          chmod 755 /tmp/qa49/src/run.sh
+          ln -s ../run.sh /tmp/qa49/src/sub/link.sh
+          rsync -a /tmp/qa49/src/ /tmp/qa49/dst/
+          test -L /tmp/qa49/dst/sub/link.sh
+          test -x /tmp/qa49/dst/run.sh
+          tar -C /tmp/qa49/dst -cf - . | zstd -q -o /tmp/qa49/pack.tar.zst
+          mkdir -p /tmp/qa49/unpacked
+          zstd -dc /tmp/qa49/pack.tar.zst | tar -C /tmp/qa49/unpacked -xf -
+          test -L /tmp/qa49/unpacked/sub/link.sh
+          test "$(/tmp/qa49/unpacked/sub/link.sh)" = "ok49"
+          echo "RSYNC_ZSTD_SYMLINK_OK=YES"
