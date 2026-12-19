@@ -1,0 +1,62 @@
+name: grok-heavy-175-3way-symbolgraph-cpp20-strict
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-symbolgraph-and-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Build test and extract Swift symbol graph
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          swift package dump-symbol-graph
+          T2=$(date +%s)
+          echo "TEST_SEC=$((T1 - T0)) SG_SEC=$((T2 - T1))"
+          SG_FILES=$(find -L .build -name '*.symbols.json' -type f | wc -l | tr -d ' ')
+          echo "SG_FILES=$SG_FILES"
+          test "$SG_FILES" -gt 0
+          echo "HEAVY_175_SG_OK=YES"
+
+  cpp20-asan-ubsan-and-io:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Compile C++20 with ASan UBSan and benchmark 16MB write
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h175_cpp
+          printf '%s\n' '#include <iostream>' '#include <numeric>' '#include <vector>' 'int main() {' '  std::vector<int> v{10, 12, 20};' '  int s = std::accumulate(v.begin(), v.end(), 0);' '  std::cout << "CPP20_SUM=" << s << "\n";' '  return s == 42 ? 0 : 1;' '}' > /tmp/h175_cpp/main.cpp
+          clang++ -std=c++20 -O1 -fsanitize=address,undefined /tmp/h175_cpp/main.cpp -o /tmp/h175_cpp/run_san
+          OUT=$(/tmp/h175_cpp/run_san)
+          echo "$OUT"
+          test "$OUT" = "CPP20_SUM=42"
+          printf '%s\n' 'import os, time' 'data = os.urandom(16 * 1024 * 1024)' 'for label, p in [("TMP", "/tmp/h175_io.bin"), ("WS", ".h175_io.bin")]:' '  t0 = time.perf_counter()' '  f = open(p, "wb"); f.write(data); f.flush(); os.fsync(f.fileno()); f.close()' '  t1 = time.perf_counter()' '  print(f"WRITE16_{label}_MS={(t1-t0)*1000:.1f}")' '  os.remove(p)' > /tmp/h175_io.py
+          python3 /tmp/h175_io.py
+          echo "HEAVY_175_CPP_IO_OK=YES"
+
+  swift-strict-concurrency-and-host-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Audit host environment and run strict concurrency Swift tests
+        run: |
+          set -euo pipefail
+          sw_vers
+          echo "ARCH=$(uname -m) NCPU=$(sysctl -n hw.ncpu) MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))"
+          df -h / /tmp "$GITHUB_WORKSPACE"
+          T0=$(date +%s)
+          swift test -Xswiftc -strict-concurrency=complete
+          T1=$(date +%s)
+          echo "STRICT_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_175_STRICT_OK=YES"
