@@ -1,0 +1,51 @@
+name: grok-heavy-18-concurrent-disk-isolation
+
+on:
+  workflow_dispatch:
+
+jobs:
+  disk-race:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect disk mount & run concurrent lock/git stress
+        run: |
+          set -euo pipefail
+          SLOT="${{ matrix.slot }}"
+          echo "SLOT=$SLOT START_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "PWD_REAL=$(pwd -P)"
+          df -h "$HOME/.xenoci-disk" || true
+          stat -f "DISK_DEV=%d INODE=%i" "$HOME/.xenoci-disk" || true
+
+          # Check if any other slot marker leaked into this workspace
+          LEAKED=$(ls -1 .qa18-slot-*.marker 2>/dev/null || true)
+          echo "PRE_EXISTING_MARKERS=${LEAKED:-NONE}"
+          echo "slot=$SLOT run=${{ github.run_id }} host=$(hostname)" > ".qa18-slot-${SLOT}.marker"
+
+          # Stress lockfile create/rename/unlink + git metadata reads (200 cycles)
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          for i in $(seq 1 200); do
+            f=".git/qa18-slot${SLOT}-${i}.lock"
+            echo "$i" > "$f"
+            mv "$f" "${f}.moved"
+            rm -f "${f}.moved"
+            if [ $((i % 40)) -eq 0 ]; then
+              git status --porcelain >/dev/null
+              git rev-parse HEAD >/dev/null
+            fi
+          done
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SLOT=${SLOT}_LOCK_STRESS_200_MS=$((T1 - T0))"
+
+          # Hold for 10s so all 3 slots overlap on disk, then verify isolation again
+          sleep 10
+          OTHER=$(ls -1 .qa18-slot-*.marker 2>/dev/null | grep -v "slot-${SLOT}.marker" || true)
+          echo "CROSS_SLOT_LEAK=${OTHER:-NONE}"
+          rm -f ".qa18-slot-${SLOT}.marker"
+          echo "SLOT=$SLOT END_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
