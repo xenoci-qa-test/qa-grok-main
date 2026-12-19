@@ -1,0 +1,70 @@
+name: grok-heavy-72-rosetta2-universal-bin-js-py-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rosetta-universal-and-runtimes:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test Rosetta 2 and build Universal macOS binary
+        run: |
+          set -euo pipefail
+          echo "HOST_ARCH=$(uname -m)"
+          if pkgutil --pkg-info=com.apple.pkg.RosettaUpdateAuto >/dev/null 2>&1; then
+            echo "ROSETTA2_PKG=INSTALLED"
+          else
+            echo "ROSETTA2_PKG=NOT_FOUND"
+          fi
+
+          TMPU="/tmp/qa-univ"
+          rm -rf "$TMPU"
+          mkdir -p "$TMPU"
+          cat > "$TMPU/archcheck.c" <<'EOF'
+          #include <stdio.h>
+          int main(void) {
+          #if defined(__arm64__)
+            printf("ARCH_RUN=arm64\n");
+          #elif defined(__x86_64__)
+            printf("ARCH_RUN=x86_64\n");
+          #else
+            printf("ARCH_RUN=other\n");
+          #endif
+            return 0;
+          }
+          EOF
+
+          clang -arch arm64 "$TMPU/archcheck.c" -o "$TMPU/bin_arm64"
+          clang -arch x86_64 "$TMPU/archcheck.c" -o "$TMPU/bin_x86_64"
+          lipo -create "$TMPU/bin_arm64" "$TMPU/bin_x86_64" -output "$TMPU/bin_univ"
+          echo "UNIV_LIPO=$(lipo -info "$TMPU/bin_univ")"
+
+          echo "RUN_ARM64=$(arch -arm64 "$TMPU/bin_univ")"
+          if X86_OUT=$(arch -x86_64 "$TMPU/bin_univ" 2>/tmp/rosetta.err); then
+            echo "ROSETTA2_EXEC_OK=YES"
+            echo "RUN_X86_64=$X86_OUT"
+          else
+            echo "ROSETTA2_EXEC_OK=NO"
+            echo "ROSETTA2_ERR=$(tr '\n' ' ' < /tmp/rosetta.err)"
+          fi
+          rm -rf "$TMPU"
+
+      - name: Audit JS and Python package managers and run Node worker threads
+        run: |
+          for tool in node npm npx yarn pnpm bun deno python3 pip3 uv poetry pipx; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              VER=$("$tool" --version 2>&1 | head -n 1 || true)
+              echo "TOOL_${tool}=FOUND ($(command -v "$tool")) [$VER]"
+            else
+              echo "TOOL_${tool}=MISSING"
+            fi
+          done
+
+          T0=$(python3 -c "import time; print(int(time.time()*1000))")
+          node -e "const { Worker, isMainThread, parentPort, workerData } = require('worker_threads'); if (isMainThread) { Promise.all([0,1,2,3].map(i => new Promise((res, rej) => { const w = new Worker(__filename, { workerData: i }); w.on('message', res); w.on('error', rej); }))).then(vals => { console.log('NODE_WORKERS_SUM=' + vals.reduce((a,b)=>a+b,0)); }); } else { let s=0; for(let i=1;i<=1000000;i++) s+=i; parentPort.postMessage(s + workerData); }"
+          T1=$(python3 -c "import time; print(int(time.time()*1000))")
+          echo "NODE_WORKERS_MS=$((T1 - T0))"
