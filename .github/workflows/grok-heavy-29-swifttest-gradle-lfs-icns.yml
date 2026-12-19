@@ -1,0 +1,107 @@
+name: grok-heavy-29-swifttest-gradle-lfs-icns
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swifttest-gradle-lfs-icns:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Swift Testing (@Test) + SwiftPM code coverage (llvm-cov)
+        run: |
+          set -euo pipefail
+          swift --version
+          rm -rf /tmp/qa29-swift
+          mkdir -p /tmp/qa29-swift
+          cd /tmp/qa29-swift
+          swift package init --type library --name QA29Lib
+          T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          swift test --enable-code-coverage
+          T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "SWIFTTEST_COV_MS=$((T1 - T0))"
+
+          BIN_PATH="$(swift build --show-bin-path)"
+          PROFDATA="${BIN_PATH}/codecov/default.profdata"
+          TEST_BIN="$(find "${BIN_PATH}" -name 'QA29LibPackageTests.xctest' -type d | head -n 1)/Contents/MacOS/QA29LibPackageTests"
+          test -f "${PROFDATA}"
+          test -f "${TEST_BIN}"
+          xcrun llvm-cov report "${TEST_BIN}" -instr-profile="${PROFDATA}" | tail -n 5
+          echo "SWIFT_TESTING_LLVM_COV_OK=YES"
+
+      - name: Java 17 + Gradle compile, jar & JVM verification
+        run: |
+          set -euo pipefail
+          gradle --version | head -n 10
+          rm -rf /tmp/qa29-gradle
+          mkdir -p /tmp/qa29-gradle/src/main/java/qa29
+          cat > /tmp/qa29-gradle/settings.gradle <<'EOF'
+          rootProject.name = 'qa29-gradle'
+          EOF
+          cat > /tmp/qa29-gradle/build.gradle <<'EOF'
+          plugins {
+              id 'java'
+          }
+          tasks.register('runCheck', JavaExec) {
+              classpath = sourceSets.main.runtimeClasspath
+              mainClass = 'qa29.Hello'
+          }
+          EOF
+          cat > /tmp/qa29-gradle/src/main/java/qa29/Hello.java <<'EOF'
+          package qa29;
+          public class Hello {
+              public static void main(String[] args) {
+                  System.out.println("JAVA_GRADLE_OK=YES JVM=" + System.getProperty("java.version") + " ARCH=" + System.getProperty("os.arch"));
+              }
+          }
+          EOF
+          cd /tmp/qa29-gradle
+          T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          gradle --no-daemon build runCheck
+          T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "GRADLE_BUILD_MS=$((T1 - T0))"
+
+      - name: Git LFS local push & fresh clone round-trip
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa29-lfs
+          mkdir -p /tmp/qa29-lfs
+          git init --bare /tmp/qa29-lfs/origin.git
+          git clone /tmp/qa29-lfs/origin.git /tmp/qa29-lfs/work
+          cd /tmp/qa29-lfs/work
+          git config user.name "QA Bot"
+          git config user.email "qa@example.com"
+          git lfs install --local
+          git lfs track "*.bin"
+          dd if=/dev/urandom of=asset.bin bs=1m count=2 status=none
+          ORIG_SHA="$(shasum -a 256 asset.bin | awk '{print $1}')"
+          git add .gitattributes asset.bin
+          git commit -m "Add LFS binary"
+          git push origin HEAD:main
+
+          git clone /tmp/qa29-lfs/origin.git /tmp/qa29-lfs/verify
+          cd /tmp/qa29-lfs/verify
+          CLONE_SHA="$(shasum -a 256 asset.bin | awk '{print $1}')"
+          echo "LFS_ORIG_SHA=${ORIG_SHA}"
+          echo "LFS_CLONE_SHA=${CLONE_SHA}"
+          test "${ORIG_SHA}" = "${CLONE_SHA}"
+          git lfs ls-files
+          echo "GIT_LFS_OK=YES"
+
+      - name: ImageMagick + iconutil .icns app icon generation
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa29-icon
+          mkdir -p /tmp/qa29-icon/App.iconset
+          for sz in 16 32 128 256 512; do
+            magick -size "${sz}x${sz}" xc:#2b6cb0 "/tmp/qa29-icon/App.iconset/icon_${sz}x${sz}.png"
+            sz2=$((sz * 2))
+            magick -size "${sz2}x${sz2}" xc:#2b6cb0 "/tmp/qa29-icon/App.iconset/icon_${sz}x${sz}@2x.png"
+          done
+          iconutil -c icns /tmp/qa29-icon/App.iconset -o /tmp/qa29-icon/App.icns
+          ls -lh /tmp/qa29-icon/App.icns
+          test -s /tmp/qa29-icon/App.icns
+          echo "ICONUTIL_OK=YES"
