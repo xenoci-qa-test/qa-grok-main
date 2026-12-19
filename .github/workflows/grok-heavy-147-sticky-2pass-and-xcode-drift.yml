@@ -1,0 +1,97 @@
+name: grok-heavy-147-sticky-2pass-and-xcode-drift
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-pass1-seed-and-xcode-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit Xcode inventory and seed sticky workspace build
+        run: |
+          set -eu
+          echo "PASS1_HOST=$(hostname) ARCH=$(uname -m) NCPU=$(sysctl -n hw.ncpu)"
+          ls -la /Applications | grep -E 'Xcode' || true
+          echo "PASS1_XCODE_26_5=$(DEVELOPER_DIR=/Applications/Xcode_26.5.app/Contents/Developer xcodebuild -version 2>/dev/null | tr '\n' ' ')"
+          echo "PASS1_XCODE_DEFAULT=$(xcodebuild -version 2>/dev/null | tr '\n' ' ')"
+
+          mkdir -p "$GITHUB_WORKSPACE/.heavy147_sticky"
+          printf 'seeded-by-pass1-%s\n' "$GITHUB_RUN_ID" > "$GITHUB_WORKSPACE/.heavy147_sticky/marker.txt"
+
+          B0=$(date +%s)
+          swift build >/tmp/h147_p1_build.log 2>&1
+          B1=$(date +%s)
+          echo "PASS1_SWIFT_BUILD_SEC=$((B1 - B0))"
+          echo "HEAVY_147_PASS1_OK=YES"
+
+  sticky-pass2-check-and-xcode-audit:
+    runs-on: xenobox-macos-latest
+    needs: sticky-pass1-seed-and-xcode-audit
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check sticky marker persistence and compare Xcode inventory
+        run: |
+          set -eu
+          echo "PASS2_HOST=$(hostname) ARCH=$(uname -m) NCPU=$(sysctl -n hw.ncpu)"
+          ls -la /Applications | grep -E 'Xcode' || true
+          echo "PASS2_XCODE_26_5=$(DEVELOPER_DIR=/Applications/Xcode_26.5.app/Contents/Developer xcodebuild -version 2>/dev/null | tr '\n' ' ')"
+          echo "PASS2_XCODE_DEFAULT=$(xcodebuild -version 2>/dev/null | tr '\n' ' ')"
+
+          if [ -f "$GITHUB_WORKSPACE/.heavy147_sticky/marker.txt" ]; then
+            echo "STICKY_MARKER_HIT=YES VALUE=$(cat "$GITHUB_WORKSPACE/.heavy147_sticky/marker.txt")"
+          else
+            echo "STICKY_MARKER_HIT=NO"
+          fi
+
+          B0=$(date +%s)
+          swift build >/tmp/h147_p2_build.log 2>&1
+          B1=$(date +%s)
+          echo "PASS2_SWIFT_BUILD_SEC=$((B1 - B0))"
+
+          rm -rf "$GITHUB_WORKSPACE/.heavy147_sticky"
+          echo "heavy-147 sticky 2-pass and Xcode audit OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_147_PASS2_OK=YES"
+
+  parallel-release-and-sqlite-wal-stress:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift release build and 4-way concurrent SQLite WAL on workspace disk
+        run: |
+          set -eu
+          B0=$(date +%s)
+          swift build -c release >/tmp/h147_rel.log 2>&1
+          B1=$(date +%s)
+          echo "PARALLEL_REL_BUILD_SEC=$((B1 - B0))"
+
+          DB="$PWD/.heavy147_wal.db"
+          rm -f "$DB" "${DB}-wal" "${DB}-shm"
+          sqlite3 "$DB" 'PRAGMA journal_mode=WAL; CREATE TABLE items(worker INT, seq INT);' >/dev/null
+
+          for w in 1 2 3 4; do
+            (
+              i=1
+              while [ "$i" -le 50 ]; do
+                sqlite3 "$DB" "PRAGMA busy_timeout=10000; INSERT INTO items VALUES($w, $i);"
+                i=$((i + 1))
+              done
+            ) &
+          done
+          wait
+
+          ROWS=$(sqlite3 "$DB" 'SELECT COUNT(*) FROM items;')
+          echo "SQLITE_WAL_ROWS=$ROWS"
+          rm -f "$DB" "${DB}-wal" "${DB}-shm"
+          test "$ROWS" -eq 200
+          echo "heavy-147 4-way SQLite WAL ($ROWS rows) OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_147_SQLITE_WAL_OK=YES"
