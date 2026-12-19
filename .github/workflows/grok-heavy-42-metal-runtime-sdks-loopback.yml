@@ -1,0 +1,173 @@
+name: grok-heavy-42-metal-runtime-sdks-loopback
+
+on:
+  workflow_dispatch:
+
+jobs:
+  metal-runtime-sdks-loopback:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check MetalToolchain across all Xcode versions & test runtime Metal GPU compute
+        run: |
+          set -euo pipefail
+          echo "=== Installed Xcodes & MetalToolchain check ==="
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            echo "--- $app ---"
+            DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version || true
+            if DEVELOPER_DIR="$app/Contents/Developer" xcrun -sdk macosx metal --version 2>&1; then
+              echo "METAL_CLI_STATUS_${app##*/}=OK"
+            else
+              echo "METAL_CLI_STATUS_${app##*/}=MISSING"
+            fi
+          done
+
+          echo "=== coremlcompiler & actool check ==="
+          xcrun coremlcompiler --version 2>&1 || echo "COREMLCOMPILER=MISSING"
+          xcrun actool --version 2>&1 | head -n 5 || echo "ACTOOL=MISSING"
+
+          echo "=== Runtime Metal shader (makeLibrary source) + GPU compute ==="
+          mkdir -p /tmp/qa42-metal
+          cat <<'EOF' > /tmp/qa42-metal/main.swift
+          import Foundation
+          import Metal
+
+          guard let device = MTLCreateSystemDefaultDevice() else {
+            print("GPU_DEVICE=NONE")
+            exit(0)
+          }
+          print("GPU_NAME=\(device.name)")
+          print("GPU_LOW_POWER=\(device.isLowPower)")
+          print("GPU_HEADLESS=\(device.isHeadless)")
+
+          let src = """
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void vec_add(device const float* a [[buffer(0)]],
+                              device const float* b [[buffer(1)]],
+                              device float* c [[buffer(2)]],
+                              uint id [[thread_position_in_grid]]) {
+              c[id] = a[id] + b[id];
+          }
+          """
+          do {
+            let t0 = Date()
+            let lib = try device.makeLibrary(source: src, options: nil)
+            guard let fn = lib.makeFunction(name: "vec_add") else {
+              print("RUNTIME_METAL=NO_FUNC")
+              exit(0)
+            }
+            let pso = try device.makeComputePipelineState(function: fn)
+            let count = 1024
+            let byteLen = count * MemoryLayout<Float>.stride
+            let bufA = device.makeBuffer(length: byteLen, options: .storageModeShared)!
+            let bufB = device.makeBuffer(length: byteLen, options: .storageModeShared)!
+            let bufC = device.makeBuffer(length: byteLen, options: .storageModeShared)!
+            let pA = bufA.contents().bindMemory(to: Float.self, capacity: count)
+            let pB = bufB.contents().bindMemory(to: Float.self, capacity: count)
+            for i in 0..<count {
+              pA[i] = Float(i)
+              pB[i] = Float(i * 2)
+            }
+            let queue = device.makeCommandQueue()!
+            let cmd = queue.makeCommandBuffer()!
+            let enc = cmd.makeComputeCommandEncoder()!
+            enc.setComputePipelineState(pso)
+            enc.setBuffer(bufA, offset: 0, index: 0)
+            enc.setBuffer(bufB, offset: 0, index: 1)
+            enc.setBuffer(bufC, offset: 0, index: 2)
+            let threads = MTLSize(width: count, height: 1, depth: 1)
+            let group = MTLSize(width: min(pso.maxTotalThreadsPerThreadgroup, count), height: 1, depth: 1)
+            enc.dispatchThreads(threads, threadsPerThreadgroup: group)
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            if let err = cmd.error {
+              print("RUNTIME_METAL_CMD_ERR=\(err)")
+              exit(0)
+            }
+            let pC = bufC.contents().bindMemory(to: Float.self, capacity: count)
+            var mismatches = 0
+            for i in 0..<count {
+              if pC[i] != Float(i * 3) { mismatches += 1 }
+            }
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            print("RUNTIME_METAL_OK=\(mismatches == 0 ? "YES" : "NO")")
+            print("RUNTIME_METAL_MISMATCHES=\(mismatches)")
+            print("RUNTIME_METAL_SAMPLE_LAST=\(pC[count - 1])")
+            print("RUNTIME_METAL_MS=\(ms)")
+          } catch {
+            print("RUNTIME_METAL_ERR=\(error)")
+          }
+          EOF
+          swiftc -O /tmp/qa42-metal/main.swift -o /tmp/qa42-metal/runner -framework Metal -framework Foundation
+          /tmp/qa42-metal/runner
+
+      - name: Cross-compile Swift against watchOS, tvOS, and visionOS SDKs
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa42-sdks
+          cat <<'EOF' > /tmp/qa42-sdks/probe.swift
+          import Foundation
+          public func greet(_ name: String) -> String { "hello \(name)" }
+          EOF
+
+          for spec in "watchos:arm64-apple-watchos11.0" "appletvos:arm64-apple-tvos18.0" "xros:arm64-apple-xros2.0"; do
+            sdk="${spec%%:*}"
+            target="${spec##*:}"
+            sdk_path="$(xcrun --sdk "$sdk" --show-sdk-path)"
+            if xcrun -sdk "$sdk" swiftc -typecheck -target "$target" -sdk "$sdk_path" /tmp/qa42-sdks/probe.swift; then
+              echo "SDK_TYPECHECK_${sdk}=OK"
+            else
+              echo "SDK_TYPECHECK_${sdk}=FAIL"
+            fi
+          done
+
+      - name: Test IPv4/IPv6 loopback TLS server and concurrent requests
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa42-tls
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout /tmp/qa42-tls/key.pem \
+            -out /tmp/qa42-tls/cert.pem \
+            -days 1 -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1" 2>/dev/null
+
+          cat <<'EOF' > /tmp/qa42-tls/test_tls.py
+          import http.server, ssl, threading, urllib.request, concurrent.futures, time
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = b"ok:" + self.path.encode()
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def log_message(self, *args):
+                  pass
+
+          ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain("/tmp/qa42-tls/cert.pem", "/tmp/qa42-tls/key.pem")
+          srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+          port = srv.server_address[1]
+          srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+          t = threading.Thread(target=srv.serve_forever, daemon=True)
+          t.start()
+
+          cctx = ssl.create_default_context(cafile="/tmp/qa42-tls/cert.pem")
+          t0 = time.monotonic()
+          def fetch(i):
+              with urllib.request.urlopen(f"https://127.0.0.1:{port}/req/{i}", context=cctx, timeout=5) as r:
+                  return r.status == 200 and r.read() == f"ok:/req/{i}".encode()
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+              results = list(ex.map(fetch, range(64)))
+          ms = int((time.monotonic() - t0) * 1000)
+          srv.shutdown()
+          print(f"LOOPBACK_TLS_PORT={port}")
+          print(f"LOOPBACK_TLS_OK={sum(results)}/64")
+          print(f"LOOPBACK_TLS_MS={ms}")
+          assert all(results), "Loopback TLS failed"
+          EOF
+          python3 /tmp/qa42-tls/test_tls.py
