@@ -1,0 +1,53 @@
+name: grok-heavy-64-parallel3-same-repo-disk-stress
+
+on:
+  workflow_dispatch:
+
+jobs:
+  disk-concurrency-stress:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stress 500-file create, rename, unlink and swift build on workspace disk
+        run: |
+          set -euo pipefail
+          SLOT="${{ matrix.slot }}"
+          BASE="$GITHUB_WORKSPACE/.qa64-stress-slot-$SLOT"
+          echo "SLOT=$SLOT PWD_P=$(pwd -P) HOST=$(hostname)"
+          rm -rf "$BASE"
+          mkdir -p "$BASE"
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          python3 - "$BASE" "$SLOT" <<'PYEOF'
+          import hashlib, os, sys
+          base, slot = sys.argv[1], sys.argv[2]
+          for d in range(10):
+              sub = os.path.join(base, f"dir_{d}")
+              os.makedirs(sub, exist_ok=True)
+              for f in range(50):
+                  p = os.path.join(sub, f"f_{f}.dat")
+                  payload = f"slot={slot}:d={d}:f={f}:".encode() * 64
+                  with open(p, "wb") as fp:
+                      fp.write(payload)
+                  p2 = p + ".ren"
+                  os.rename(p, p2)
+                  with open(p2, "rb") as fp:
+                      assert hashlib.sha256(fp.read()).hexdigest() == hashlib.sha256(payload).hexdigest()
+                  os.unlink(p2)
+          PYEOF
+          rm -rf "$BASE"
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SLOT_${SLOT}_FS500_MS=$((T1 - T0))"
+
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build --scratch-path "/tmp/qa64-build-$SLOT"
+          T3=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SLOT_${SLOT}_SWIFT_BUILD_MS=$((T3 - T2))"
+          rm -rf "/tmp/qa64-build-$SLOT"
+          echo "SLOT_${SLOT}_STRESS_OK=YES"
