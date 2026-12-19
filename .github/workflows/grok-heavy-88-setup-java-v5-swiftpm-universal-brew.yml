@@ -1,0 +1,68 @@
+name: grok-heavy-88-setup-java-v5-swiftpm-universal-brew
+
+on:
+  workflow_dispatch:
+
+jobs:
+  java-v5-universal-swiftpm-brew:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 via actions setup-java v5
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Compile and run Java 21 verification
+        run: |
+          set -euo pipefail
+          echo "JAVA_HOME=${JAVA_HOME:-UNSET}"
+          echo "JAVA_VER=$(java -version 2>&1 | awk 'NR==1{print; exit}')"
+          mkdir -p /tmp/qa-java-88
+          python3 -c '
+          import pathlib
+          pathlib.Path("/tmp/qa-java-88/Hello88.java").write_text(
+              "public class Hello88 {\n"
+              "  public static void main(String[] args) {\n"
+              "    System.out.println(\"JAVA_OUT=\" + (21 * 2) + \" arch=\" + System.getProperty(\"os.arch\"));\n"
+              "  }\n"
+              "}\n"
+          )
+          '
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          javac /tmp/qa-java-88/Hello88.java
+          java -cp /tmp/qa-java-88 Hello88
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          rm -rf /tmp/qa-java-88
+          echo "JAVA_BUILD_RUN_MS=$((END_MS - START_MS))"
+          echo "JAVA_21_OK=YES"
+
+      - name: Build SwiftPM QACore universal arm64 and x86_64
+        run: |
+          set -euo pipefail
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release --arch arm64 --arch x86_64 --scratch-path /tmp/qa-88-swift-univ
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFTPM_UNIV_MS=$((END_MS - START_MS))"
+          UNIV_OBJ=$(find /tmp/qa-88-swift-univ/apple/Products/Release -maxdepth 2 -type f \( -name '*.o' -o -name '*.dylib' -o -name 'QACore' \) | awk 'NR==1{print; exit}')
+          if [ -n "${UNIV_OBJ:-}" ]; then
+            echo "SWIFTPM_UNIV_LIPO=$(lipo -info "$UNIV_OBJ" 2>&1 || true)"
+          else
+            echo "SWIFTPM_UNIV_DIR=$(ls -la /tmp/qa-88-swift-univ/apple/Products/Release 2>&1 | tr '\n' ';')"
+          fi
+          rm -rf /tmp/qa-88-swift-univ
+          echo "SWIFTPM_UNIV_OK=YES"
+
+      - name: Audit Homebrew environment
+        run: |
+          set -euo pipefail
+          echo "BREW_VER=$(brew --version | awk 'NR==1{print; exit}')"
+          echo "BREW_PREFIX=$(brew --prefix)"
+          echo "BREW_CACHE=$(brew --cache)"
+          echo "BREW_FORMULAE_COUNT=$(brew list --formula | wc -l | tr -d ' ')"
+          echo "BREW_CASK_COUNT=$(brew list --cask | wc -l | tr -d ' ')"
+          echo "HEAVY_88_ALL_OK=YES"
