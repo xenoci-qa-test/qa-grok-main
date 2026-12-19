@@ -1,0 +1,82 @@
+name: grok-heavy-137-fail-recovery-and-swiftpm-checksum
+
+on:
+  workflow_dispatch:
+
+jobs:
+  intentional-fail-and-recovery:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Intentional failing step with continue on error
+        id: flaky
+        continue-on-error: true
+        run: |
+          set -eu
+          echo "flaky-marker-${GITHUB_RUN_ID}" > /tmp/heavy137_flaky.marker
+          echo "INTENTIONAL_FAIL_TRIGGERED=YES"
+          exit 42
+
+      - name: Recover after failure and run Swift tests
+        id: recover
+        if: steps.flaky.outcome == 'failure'
+        run: |
+          set -eu
+          test -f /tmp/heavy137_flaky.marker
+          rm -f /tmp/heavy137_flaky.marker
+          T0=$(date +%s)
+          swift test --parallel >/tmp/heavy137_recover_test.log 2>&1
+          T1=$(date +%s)
+          echo "RECOVERY_SWIFT_TEST_SEC=$((T1 - T0))"
+          echo "RECOVERY_STEP_OK=YES"
+
+      - name: Assert failure recovery outcomes and write summary
+        run: |
+          set -eu
+          echo "FLAKY_OUTCOME=${{ steps.flaky.outcome }}"
+          echo "RECOVER_OUTCOME=${{ steps.recover.outcome }}"
+          test "${{ steps.flaky.outcome }}" = "failure"
+          test "${{ steps.recover.outcome }}" = "success"
+          echo "heavy-137 intentional failure recovery OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_137_RECOVERY_OK=YES"
+
+  swiftpm-deps-and-checksum:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect SwiftPM dependencies and verify compute checksum
+        run: |
+          set -eu
+          DEPS_JSON="/tmp/heavy137_deps.json"
+          swift package show-dependencies --format json > "$DEPS_JSON"
+          DEP_NAME=$(jq -r '.name' "$DEPS_JSON")
+          echo "DEPS_ROOT_NAME=$DEP_NAME"
+          test "$DEP_NAME" = "QACore"
+
+          WORK="/tmp/heavy137_zip"
+          rm -rf "$WORK" /tmp/heavy137_bin.zip
+          mkdir -p "$WORK"
+          dd if=/dev/urandom of="$WORK/sample.bin" bs=1048576 count=4 2>/dev/null
+          ditto -c -k --keepParent "$WORK" /tmp/heavy137_bin.zip
+
+          SPM_CS=$(swift package compute-checksum /tmp/heavy137_bin.zip)
+          SHA_CS=$(shasum -a 256 /tmp/heavy137_bin.zip | awk '{print $1}')
+          echo "SPM_CHECKSUM=$SPM_CS"
+          echo "SHASUM_256=$SHA_CS"
+          test "$SPM_CS" = "$SHA_CS"
+
+          D0=$(date +%s)
+          swift build -c debug >/tmp/heavy137_dbg.log 2>&1
+          D1=$(date +%s)
+          R0=$(date +%s)
+          swift build -c release >/tmp/heavy137_rel.log 2>&1
+          R1=$(date +%s)
+          echo "SWIFT_DBG_SEC=$((D1 - D0))"
+          echo "SWIFT_REL_SEC=$((R1 - R0))"
+          echo "HEAVY_137_SWIFTPM_CHECKSUM_OK=YES"
