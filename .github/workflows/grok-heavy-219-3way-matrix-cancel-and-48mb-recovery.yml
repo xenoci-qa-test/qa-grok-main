@@ -1,0 +1,99 @@
+name: grok-heavy-219-3way-matrix-cancel-and-48mb-recovery
+
+on:
+  workflow_dispatch:
+
+jobs:
+  matrix-cancel-check:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        role: [intentional-fail, slow-cancel, fast-pass]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run matrix role workload
+        run: |
+          set -euo pipefail
+          ROLE="${{ matrix.role }}"
+          printf '%s\n' "MATRIX_ROLE=$ROLE"
+          if [ "$ROLE" = "intentional-fail" ]; then
+            sleep 4
+            swift test --filter CounterTests
+            printf '%s\n' "INTENTIONAL_FAIL_TRIGGERED=YES"
+            exit 1
+          elif [ "$ROLE" = "slow-cancel" ]; then
+            i=1
+            while [ "$i" -le 90 ]; do
+              printf '%s\n' "SLOW_TICK=$i"
+              sleep 1
+              i=$((i + 1))
+            done
+          else
+            T0=$(date +%s)
+            swift test
+            T1=$(date +%s)
+            printf '%s\n' "FAST_TEST_SEC=$((T1 - T0))"
+            printf '%s\n' "FAST_OK=YES"
+          fi
+
+  recovery-and-48mb-upload:
+    needs: [matrix-cancel-check]
+    if: always()
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.payload.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run recovery swift test and create 48MB payload
+        id: payload
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          printf '%s\n' "RECOVERY_TEST_SEC=$((T1 - T0))"
+
+          dd if=/dev/urandom of=/tmp/h219-48mb.bin bs=1048576 count=48 status=none
+          UP_BYTES=$(stat -f%z /tmp/h219-48mb.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h219-48mb.bin | awk '{print $1}')
+          printf '%s\n' "UP_BYTES=$UP_BYTES"
+          printf '%s\n' "UP_SHA=$UP_SHA"
+          printf '%s\n' "sha=$UP_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 48MB recovery payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: h219-payload-48mb
+          path: /tmp/h219-48mb.bin
+
+  recovery-48mb-verify:
+    needs: [recovery-and-48mb-upload]
+    if: always()
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download 48MB recovery payload
+        uses: actions/download-artifact@v4
+        with:
+          name: h219-payload-48mb
+          path: /tmp/h219-dl
+
+      - name: Verify 48MB payload integrity
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h219-dl/h219-48mb.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h219-dl/h219-48mb.bin | awk '{print $1}')
+          EXPECTED_SHA="${{ needs.recovery-and-48mb-upload.outputs.sha }}"
+          printf '%s\n' "DL_BYTES=$DL_BYTES"
+          printf '%s\n' "DL_SHA=$DL_SHA"
+          printf '%s\n' "EXPECTED_SHA=$EXPECTED_SHA"
+          if [ "$DL_BYTES" -ne 50331648 ] || [ "$DL_SHA" != "$EXPECTED_SHA" ]; then
+            printf '%s\n' "VERIFY_FAILED"
+            exit 1
+          fi
+          printf '%s\n' "HEAVY_219_RECOVERY_OK=YES"
