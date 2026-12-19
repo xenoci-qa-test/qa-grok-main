@@ -1,0 +1,90 @@
+name: grok-heavy-203-3way-sticky-2hit-cache-and-swiftlint
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - name: Build QACore and write sticky marker
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          PASS1_BUILD_SEC=$((T1 - T0))
+          printf '%s\n' "h203-marker-${GITHUB_RUN_ID}" > .xenoci-h203-marker
+          printf '%s\n' "PASS1_RUNNER=${RUNNER_NAME}" "PASS1_BUILD_SEC=${PASS1_BUILD_SEC}" "HEAVY_203_P1_OK=YES"
+
+  sticky-pass2:
+    needs: sticky-pass1
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - name: Check sticky marker and rebuild QACore
+        run: |
+          set -euo pipefail
+          if [ -f .xenoci-h203-marker ]; then
+            STICKY_MARKER_HIT=YES
+          else
+            STICKY_MARKER_HIT=NO
+          fi
+          if [ -d .build ]; then
+            STICKY_BUILD_DIR_HIT=YES
+          else
+            STICKY_BUILD_DIR_HIT=NO
+          fi
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          PASS2_BUILD_SEC=$((T1 - T0))
+          rm -f .xenoci-h203-marker
+          printf '%s\n' "PASS2_RUNNER=${RUNNER_NAME}" "STICKY_MARKER_HIT=${STICKY_MARKER_HIT}" "STICKY_BUILD_DIR_HIT=${STICKY_BUILD_DIR_HIT}" "PASS2_BUILD_SEC=${PASS2_BUILD_SEC}" "HEAVY_203_P2_OK=YES"
+
+  actions-cache-v4-recheck:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore or save workspace cache via actions cache v4
+        id: cache-step
+        uses: actions/cache@v4
+        with:
+          path: .h203-cache
+          key: h203-ws-cache-${{ github.run_id }}
+      - name: Populate cache dir and print workspace paths
+        run: |
+          set -euo pipefail
+          mkdir -p .h203-cache
+          printf '%s\n' "payload-${GITHUB_RUN_ID}" > .h203-cache/data.txt
+          WS_REAL=$(pwd -P)
+          printf '%s\n' "GITHUB_WORKSPACE=${GITHUB_WORKSPACE}" "WS_REAL=${WS_REAL}" "CACHE_HIT=${{ steps.cache-step.outputs.cache-hit }}" "HEAVY_203_CACHE_OK=YES"
+
+  swiftlint-and-xcbeautify-pipe:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run swiftlint xcbeautify and release build
+        run: |
+          set -euo pipefail
+          LINT_VER=$(swiftlint version)
+          XC_VER=$(xcbeautify --version)
+          LINT_COUNT=$(swiftlint lint --reporter json 2>/dev/null | jq 'length' || echo "0")
+          T0=$(date +%s)
+          swift test 2>&1 | xcbeautify
+          T1=$(date +%s)
+          TEST_PIPE_SEC=$((T1 - T0))
+          T2=$(date +%s)
+          swift build -c release
+          T3=$(date +%s)
+          REL_BUILD_SEC=$((T3 - T2))
+          printf '%s\n' "LINT_VER=${LINT_VER}" "XC_VER=${XC_VER}" "LINT_COUNT=${LINT_COUNT}" "TEST_PIPE_SEC=${TEST_PIPE_SEC}" "REL_BUILD_SEC=${REL_BUILD_SEC}" "HEAVY_203_PIPE_OK=YES"
