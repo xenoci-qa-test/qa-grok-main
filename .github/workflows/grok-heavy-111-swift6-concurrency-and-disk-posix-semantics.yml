@@ -1,0 +1,128 @@
+name: grok-heavy-111-swift6-concurrency-and-disk-posix-semantics
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift6-strict-concurrency-and-clean-build:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift 6 strict concurrency CLI and SwiftPM clean release build
+        run: |
+          set -eu
+          mkdir -p /tmp/qa111-s6
+          printf 'import Foundation\n@main struct QA111 {\n  static func main() async {\n    let sum = await withTaskGroup(of: Int.self) { g in\n      for i in 1...100 { g.addTask { i * i } }\n      var total = 0\n      for await v in g { total += v }\n      return total\n    }\n    print("SWIFT6_TASKGROUP_SUM=\\(sum)")\n  }\n}\n' > /tmp/qa111-s6/main.swift
+          swiftc -swift-version 6 -O -parse-as-library /tmp/qa111-s6/main.swift -o /tmp/qa111-s6/qa111
+          OUT=$(/tmp/qa111-s6/qa111)
+          echo "$OUT"
+          test "$OUT" = "SWIFT6_TASKGROUP_SUM=338350"
+
+          swift package clean
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release --jobs 4
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "CLEAN_RELEASE_BUILD_MS=$((E1 - S1))"
+          echo "HEAVY_111_SWIFT6_OK=YES"
+
+  disk-posix-semantics-ws-vs-tmp:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test SQLite WAL concurrency flock AF_UNIX mkfifo hardlink and xattr on workspace vs tmp
+        run: |
+          set -eu
+          WS_DIR="$GITHUB_WORKSPACE/.qa111-posix"
+          TMP_DIR="/tmp/qa111-posix"
+          rm -rf "$WS_DIR" "$TMP_DIR"
+          mkdir -p "$WS_DIR" "$TMP_DIR"
+
+          printf '%s\n' \
+            'import fcntl, multiprocessing, os, socket, sqlite3, sys, threading, time' \
+            'd, lbl = sys.argv[1], sys.argv[2]' \
+            'lf = open(os.path.join(d, "lock.bin"), "w")' \
+            'fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)' \
+            'fcntl.flock(lf.fileno(), fcntl.LOCK_UN)' \
+            'lf.close()' \
+            'print(lbl + "_FLOCK_OK=YES")' \
+            'sp = os.path.join(d, "s.sock")' \
+            'srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)' \
+            'srv.bind(sp)' \
+            'srv.listen(1)' \
+            'res = []' \
+            'def ac():' \
+            '    c, _ = srv.accept()' \
+            '    res.append(c.recv(16))' \
+            '    c.sendall(b"pong")' \
+            '    c.close()' \
+            't = threading.Thread(target=ac)' \
+            't.start()' \
+            'cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)' \
+            'cli.connect(sp)' \
+            'cli.sendall(b"ping")' \
+            'got = cli.recv(16)' \
+            'cli.close()' \
+            't.join()' \
+            'srv.close()' \
+            'assert res == [b"ping"] and got == b"pong"' \
+            'print(lbl + "_AF_UNIX_OK=YES")' \
+            'db = os.path.join(d, "wal.db")' \
+            'con = sqlite3.connect(db, timeout=30)' \
+            'mode = con.execute("PRAGMA journal_mode=WAL").fetchone()[0]' \
+            'con.execute("CREATE TABLE t(w INT, i INT)")' \
+            'con.commit()' \
+            'con.close()' \
+            'def worker(wid):' \
+            '    c = sqlite3.connect(db, timeout=30)' \
+            '    for i in range(250):' \
+            '        c.execute("INSERT INTO t VALUES(?,?)", (wid, i))' \
+            '    c.commit()' \
+            '    c.close()' \
+            't0 = time.perf_counter()' \
+            'ps = [multiprocessing.Process(target=worker, args=(w,)) for w in range(4)]' \
+            'for p in ps: p.start()' \
+            'for p in ps: p.join()' \
+            'assert all(p.exitcode == 0 for p in ps)' \
+            'dt = time.perf_counter() - t0' \
+            'con = sqlite3.connect(db)' \
+            'cnt = con.execute("SELECT COUNT(*) FROM t").fetchone()[0]' \
+            'con.close()' \
+            'assert cnt == 1000' \
+            'print(f"{lbl}_SQLITE_WAL_OK=YES mode={mode} rows={cnt} sec={dt:.3f}")' \
+            > /tmp/qa111_check.py
+
+          for PAIR in "WS:$WS_DIR" "TMP:$TMP_DIR"; do
+            LBL="${PAIR%%:*}"
+            DIR="${PAIR#*:}"
+
+            printf 'payload-111\n' > "$DIR/orig.txt"
+            ln "$DIR/orig.txt" "$DIR/hard.txt"
+            ln -s "$DIR/orig.txt" "$DIR/sym.txt"
+            IN1=$(stat -f%i "$DIR/orig.txt")
+            IN2=$(stat -f%i "$DIR/hard.txt")
+            test "$IN1" = "$IN2"
+            echo "${LBL}_HARDLINK_OK=YES"
+
+            xattr -w user.qa111 "ok-111" "$DIR/orig.txt"
+            XVAL=$(xattr -p user.qa111 "$DIR/orig.txt")
+            test "$XVAL" = "ok-111"
+            echo "${LBL}_XATTR_OK=YES"
+
+            mkfifo "$DIR/pipe1"
+            (echo "fifo-ok" > "$DIR/pipe1") &
+            FOUT=$(cat "$DIR/pipe1")
+            wait
+            test "$FOUT" = "fifo-ok"
+            echo "${LBL}_FIFO_OK=YES"
+
+            python3 /tmp/qa111_check.py "$DIR" "$LBL"
+          done
+
+          rm -rf "$WS_DIR" "$TMP_DIR" /tmp/qa111_check.py
+          echo "HEAVY_111_POSIX_OK=YES"
