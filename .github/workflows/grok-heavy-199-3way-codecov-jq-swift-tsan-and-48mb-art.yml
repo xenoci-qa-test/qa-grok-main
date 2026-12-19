@@ -1,0 +1,84 @@
+name: grok-heavy-199-3way-codecov-jq-swift-tsan-and-48mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-codecov-jq-summary:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run swift test with codecov and parse via jq
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --enable-code-coverage
+          T1=$(date +%s)
+          COV_TEST_SEC=$((T1 - T0))
+          COV_JSON=$(swift test --show-codecov-path)
+          test -f "$COV_JSON"
+          COV_LINES_COVERED=$(jq -r '.data[0].totals.lines.covered' "$COV_JSON")
+          COV_LINES_TOTAL=$(jq -r '.data[0].totals.lines.count' "$COV_JSON")
+          COV_PCT=$(jq -r '(.data[0].totals.lines.percent * 100 | round) / 100' "$COV_JSON")
+          printf '%s\n' "COV_TEST_SEC=${COV_TEST_SEC}" "COV_LINES_COVERED=${COV_LINES_COVERED}" "COV_LINES_TOTAL=${COV_LINES_TOTAL}" "COV_PCT=${COV_PCT}"
+          test "$COV_LINES_TOTAL" -gt 0
+          printf '%s\n' "HEAVY_199_COV_OK=YES"
+
+  swift-tsan-and-release-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run SwiftPM TSan and Release tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize thread
+          T1=$(date +%s)
+          TSAN_TEST_SEC=$((T1 - T0))
+          T2=$(date +%s)
+          swift test -c release
+          T3=$(date +%s)
+          REL_TEST_SEC=$((T3 - T2))
+          printf '%s\n' "TSAN_TEST_SEC=${TSAN_TEST_SEC}" "REL_TEST_SEC=${REL_TEST_SEC}" "HEAVY_199_TSAN_OK=YES"
+
+  artifact-48mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Generate 48MiB payload and sha256
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h199_art
+          dd if=/dev/urandom of=/tmp/h199_art/payload.bin bs=1048576 count=48 status=none
+          UP_SHA=$(shasum -a 256 /tmp/h199_art/payload.bin | awk '{print $1}')
+          UP_BYTES=$(stat -f%z /tmp/h199_art/payload.bin)
+          printf '%s\n' "$UP_SHA" > /tmp/h199_art/payload.sha256
+          printf '%s\n' "UP_BYTES=${UP_BYTES}" "UP_SHA=${UP_SHA}"
+      - name: Upload 48MiB payload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h199-payload-48mb
+          path: /tmp/h199_art
+          retention-days: 1
+
+  artifact-48mb-verify:
+    needs: artifact-48mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 48MiB payload artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h199-payload-48mb
+          path: /tmp/h199_dl
+      - name: Verify downloaded 48MiB payload sha256
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h199_dl/payload.bin)
+          EXPECTED_SHA=$(cat /tmp/h199_dl/payload.sha256)
+          DL_SHA=$(shasum -a 256 /tmp/h199_dl/payload.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=${DL_BYTES}" "EXPECTED_SHA=${EXPECTED_SHA}" "DL_SHA=${DL_SHA}"
+          test "$DL_SHA" = "$EXPECTED_SHA"
+          printf '%s\n' "HEAVY_199_ART48_OK=YES"
