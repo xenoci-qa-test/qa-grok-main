@@ -1,0 +1,62 @@
+name: grok-heavy-39-actions-cache-inside-workspace
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cache-writer:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restore or miss inside-workspace cache
+        id: cache-in
+        uses: actions/cache@v4
+        with:
+          path: .qa39-inside-cache
+          key: qa39-inside-${{ github.run_id }}
+
+      - name: Populate 16MB cache payload inside workspace
+        run: |
+          set -euo pipefail
+          pwd -L
+          pwd -P
+          echo "WRITER_CACHE_HIT=${{ steps.cache-in.outputs.cache-hit }}"
+          mkdir -p .qa39-inside-cache
+          python3 - <<'PY'
+          import hashlib
+          data = bytes([(i * 131 + 17) & 0xFF for i in range(16 * 1024 * 1024)])
+          with open(".qa39-inside-cache/payload.bin", "wb") as f:
+              f.write(data)
+          h = hashlib.sha256(data).hexdigest()
+          with open(".qa39-inside-cache/payload.sha256", "w") as f:
+              f.write(h + "\n")
+          print(f"WRITER_SHA256={h}")
+          PY
+          ls -lh .qa39-inside-cache
+
+  cache-reader:
+    needs: cache-writer
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restore inside-workspace cache on second runner
+        id: cache-restore
+        uses: actions/cache@v4
+        with:
+          path: .qa39-inside-cache
+          key: qa39-inside-${{ github.run_id }}
+
+      - name: Verify cache hit and 16MB SHA-256 match
+        run: |
+          set -euo pipefail
+          HIT="${{ steps.cache-restore.outputs.cache-hit }}"
+          echo "READER_CACHE_HIT=${HIT}"
+          test "${HIT}" = "true"
+          test -f .qa39-inside-cache/payload.bin
+          test -f .qa39-inside-cache/payload.sha256
+          EXPECTED="$(cat .qa39-inside-cache/payload.sha256)"
+          ACTUAL="$(shasum -a 256 .qa39-inside-cache/payload.bin | awk '{print $1}')"
+          echo "EXPECTED=${EXPECTED}"
+          echo "ACTUAL=${ACTUAL}"
+          test "${EXPECTED}" = "${ACTUAL}"
+          echo "INSIDE_CACHE_ROUNDTRIP_OK=YES"
