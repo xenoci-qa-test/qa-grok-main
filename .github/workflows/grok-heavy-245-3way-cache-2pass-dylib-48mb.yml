@@ -1,0 +1,146 @@
+name: grok-heavy-245-3way-cache-2pass-dylib-48mb
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-cache-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Build pass 1 and record build symlink target
+        run: |
+          set -euo pipefail
+          printf 'PASS1_WS_PWD=%s\n' "$PWD"
+          printf 'PASS1_WS_REAL=%s\n' "$(pwd -P)"
+          T0="$(date +%s)"
+          swift build
+          T1="$(date +%s)"
+          printf 'PASS1_BUILD_SEC=%s\n' "$((T1 - T0))"
+          if [ -L .build ]; then
+            printf 'PASS1_BUILD_LINK=%s\n' "$(readlink .build)"
+          else
+            printf 'PASS1_BUILD_LINK=NOT_A_SYMLINK\n'
+          fi
+          printf '%s\n' "h245-${GITHUB_RUN_ID}" > .h245-sticky-marker
+          printf 'PASS1_OK=YES\n'
+
+  swift-cache-pass2:
+    needs: swift-cache-pass1
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Check build symlink and run pass 2 test
+        run: |
+          set -euo pipefail
+          printf 'PASS2_WS_PWD=%s\n' "$PWD"
+          printf 'PASS2_WS_REAL=%s\n' "$(pwd -P)"
+          if [ -f .h245-sticky-marker ]; then
+            printf 'STICKY_MARKER_HIT=YES\n'
+            printf 'STICKY_MARKER_VAL=%s\n' "$(cat .h245-sticky-marker)"
+          else
+            printf 'STICKY_MARKER_HIT=NO\n'
+          fi
+          if [ -L .build ]; then
+            printf 'PASS2_BUILD_LINK=%s\n' "$(readlink .build)"
+          else
+            printf 'PASS2_BUILD_LINK=NOT_A_SYMLINK\n'
+          fi
+          T0="$(date +%s)"
+          swift test
+          T1="$(date +%s)"
+          printf 'PASS2_TEST_SEC=%s\n' "$((T1 - T0))"
+          rm -f .h245-sticky-marker
+          printf 'PASS2_OK=YES\n'
+
+  clang-dylib-and-tools-check:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build dylib, verify symbols, and check CLI tools
+        run: |
+          set -euo pipefail
+          W="/tmp/h245-dylib"
+          rm -rf "$W"
+          mkdir -p "$W"
+          printf '%s\n' 'int qa_mul(int a, int b) { return a * b; }' > "$W/libqa.c"
+          printf '%s\n' '#include <stdio.h>' 'extern int qa_mul(int a, int b);' 'int main(void) { printf("%d\\n", qa_mul(25, 51)); return 0; }' > "$W/main.c"
+          T0="$(date +%s)"
+          clang -dynamiclib -O2 "$W/libqa.c" -install_name "@rpath/libqa.dylib" -o "$W/libqa.dylib"
+          clang -O2 "$W/main.c" -L"$W" -lqa -Wl,-rpath,"$W" -o "$W/runner"
+          T1="$(date +%s)"
+          OUT="$("$W/runner")"
+          SYM_CNT="$(nm -gU "$W/libqa.dylib" | grep -c '_qa_mul')"
+          printf 'DYLIB_SEC=%s\n' "$((T1 - T0))"
+          printf 'DYLIB_OUT=%s\n' "$OUT"
+          printf 'SYM_COUNT=%s\n' "$SYM_CNT"
+          test "$OUT" = "1275"
+          test "$SYM_CNT" -ge 1
+          printf 'SWIFTLINT_VER=%s\n' "$(swiftlint version)"
+          printf 'XCBEAUTIFY_VER=%s\n' "$(xcbeautify --version)"
+          printf 'OPENSSL_VER=%s\n' "$(openssl version)"
+          printf 'DYLIB_TOOLS_OK=YES\n'
+
+  artifact-48mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+      bytes: ${{ steps.gen.outputs.bytes }}
+    steps:
+      - name: Generate 48MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h245-art
+          dd if=/dev/urandom of=/tmp/h245-art/payload-48mb.bin bs=1048576 count=48 status=none
+          BYTES="$(stat -f%z /tmp/h245-art/payload-48mb.bin)"
+          SHA="$(shasum -a 256 /tmp/h245-art/payload-48mb.bin | awk '{print $1}')"
+          printf 'UP_BYTES=%s\n' "$BYTES"
+          printf 'UP_SHA=%s\n' "$SHA"
+          printf 'bytes=%s\n' "$BYTES" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 48MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h245-payload-48mb
+          path: /tmp/h245-art/payload-48mb.bin
+          retention-days: 1
+
+  artifact-48mb-verify:
+    needs: artifact-48mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 48MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h245-payload-48mb
+          path: /tmp/h245-dl
+
+      - name: Verify 48MiB payload SHA256
+        run: |
+          set -euo pipefail
+          EXP_BYTES="${{ needs.artifact-48mb-upload.outputs.bytes }}"
+          EXP_SHA="${{ needs.artifact-48mb-upload.outputs.sha }}"
+          DL_BYTES="$(stat -f%z /tmp/h245-dl/payload-48mb.bin)"
+          DL_SHA="$(shasum -a 256 /tmp/h245-dl/payload-48mb.bin | awk '{print $1}')"
+          printf 'DL_BYTES=%s\n' "$DL_BYTES"
+          printf 'DL_SHA=%s\n' "$DL_SHA"
+          test "$DL_BYTES" = "$EXP_BYTES"
+          test "$DL_SHA" = "$EXP_SHA"
+          printf 'HEAVY_245_48MB_OK=YES\n'
