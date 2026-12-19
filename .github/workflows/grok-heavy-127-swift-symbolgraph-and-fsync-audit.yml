@@ -1,0 +1,108 @@
+name: grok-heavy-127-swift-symbolgraph-and-fsync-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-symbolgraph-and-xcrun-stderr:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit xcrun stderr and extract Swift symbol graph
+        run: |
+          set -eu
+          echo "DEFAULT_XCODE=$(xcode-select -p)"
+          XCRUN_ERR="/tmp/heavy127_xcrun_err.txt"
+          xcrun --version >/dev/null 2>"$XCRUN_ERR" || true
+          ERR_BYTES=$(wc -c < "$XCRUN_ERR" | tr -d ' ')
+          echo "FIRST_XCRUN_STDERR_BYTES=$ERR_BYTES"
+          if [ "$ERR_BYTES" -gt 0 ]; then
+            echo "FIRST_XCRUN_STDERR_TEXT=$(tr '\n' ' ' < "$XCRUN_ERR")"
+          fi
+
+          PKG_NAME=$(swift package describe --type json | jq -r '.name')
+          echo "PKG_NAME=$PKG_NAME"
+          test "$PKG_NAME" = "QACore"
+
+          S0=$(date +%s)
+          swift package dump-symbol-graph >/tmp/heavy127_sg.log 2>&1
+          S1=$(date +%s)
+          echo "SYMBOLGRAPH_SEC=$((S1 - S0))"
+
+          SG_DIR=$(find .build -type d -name symbolgraph | awk 'NR==1')
+          echo "SG_DIR=$SG_DIR"
+          test -n "$SG_DIR"
+          SG_FILE=$(find "$SG_DIR" -name "*.symbols.json" | awk 'NR==1')
+          echo "SG_FILE=$SG_FILE"
+          test -f "$SG_FILE"
+          SYM_COUNT=$(jq '.symbols | length' "$SG_FILE")
+          echo "SYMBOL_COUNT=$SYM_COUNT"
+          test "$SYM_COUNT" -gt 0
+
+          T0=$(date +%s)
+          swift test --parallel >/tmp/heavy127_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_PARALLEL_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_127_SYMBOLGRAPH_OK=YES"
+
+  fsync-latency-and-tar-zstd:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Benchmark workspace vs tmp fsync and verify tar zstd roundtrip
+        run: |
+          set -eu
+          echo "WS_ENV=$PWD"
+          echo "WS_REALPATH=$(pwd -P)"
+
+          python3 -c '
+          import os, time, shutil
+          def bench(base):
+              os.makedirs(base, exist_ok=True)
+              t0 = time.monotonic()
+              payload = b"x" * 4096
+              for i in range(60):
+                  p = os.path.join(base, f"f_{i}.bin")
+                  fd = os.open(p, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
+                  os.write(fd, payload)
+                  os.fsync(fd)
+                  os.close(fd)
+              dt = (time.monotonic() - t0) * 1000.0
+              shutil.rmtree(base, ignore_errors=True)
+              return dt
+          ws_ms = bench(os.path.join(os.getcwd(), ".heavy127_fsync_ws"))
+          tmp_ms = bench("/tmp/heavy127_fsync_tmp")
+          ratio = ws_ms / tmp_ms if tmp_ms > 0 else 0.0
+          print(f"FSYNC_WS_MS={ws_ms:.1f}")
+          print(f"FSYNC_TMP_MS={tmp_ms:.1f}")
+          print(f"FSYNC_RATIO={ratio:.2f}")
+          '
+
+          SRC="/tmp/heavy127_tree_src"
+          DST="/tmp/heavy127_tree_dst"
+          ARC="/tmp/heavy127_tree.tar.zst"
+          rm -rf "$SRC" "$DST" "$ARC"
+          mkdir -p "$SRC/sub" "$DST"
+          dd if=/dev/urandom of="$SRC/sub/blob.bin" bs=1048576 count=16 2>/dev/null
+          ln -s sub/blob.bin "$SRC/link_blob.bin"
+          ORIG_SHA=$(shasum -a 256 "$SRC/sub/blob.bin" | awk '{print $1}')
+
+          Z0=$(date +%s)
+          tar -C "$SRC" -cf - . | zstd -3 -T0 -q -o "$ARC"
+          zstd -dc "$ARC" | tar -C "$DST" -xf -
+          Z1=$(date +%s)
+          echo "TAR_ZSTD_SEC=$((Z1 - Z0))"
+          echo "TAR_ZSTD_BYTES=$(wc -c < "$ARC" | tr -d ' ')"
+
+          DST_SHA=$(shasum -a 256 "$DST/sub/blob.bin" | awk '{print $1}')
+          test "$ORIG_SHA" = "$DST_SHA"
+          test -L "$DST/link_blob.bin"
+
+          echo "heavy-127 fsync and tar+zstd OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_127_FSYNC_ZSTD_OK=YES"
