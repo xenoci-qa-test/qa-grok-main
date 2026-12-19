@@ -1,0 +1,89 @@
+name: grok-heavy-215-3way-swift-ubsan-cmake-and-48mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-ubsan-and-release-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run SwiftPM UBSan and release tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize undefined
+          T1=$(date +%s)
+          UBSAN_TEST_SEC=$((T1 - T0))
+          T2=$(date +%s)
+          swift test -c release
+          T3=$(date +%s)
+          REL_TEST_SEC=$((T3 - T2))
+          printf '%s\n' "UBSAN_TEST_SEC=${UBSAN_TEST_SEC}" "REL_TEST_SEC=${REL_TEST_SEC}" "HEAVY_215_UBSAN_OK=YES"
+
+  cmake-ninja-staticlib-and-ctest:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Build C++20 static lib with CMake Ninja and run ctest
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h215_cmake
+          mkdir -p /tmp/h215_cmake/src
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(h215 CXX)' 'set(CMAKE_CXX_STANDARD 20)' 'enable_testing()' 'add_library(mathlib STATIC mathlib.cpp)' 'add_executable(app main.cpp)' 'target_link_libraries(app PRIVATE mathlib)' 'add_test(NAME app_test COMMAND app)' > /tmp/h215_cmake/src/CMakeLists.txt
+          printf '%s\n' 'int sum_to(int n) { int s = 0; for (int i = 1; i <= n; ++i) s += i; return s; }' > /tmp/h215_cmake/src/mathlib.cpp
+          printf '%s\n' '#include <iostream>' 'int sum_to(int n);' 'int main() { int v = sum_to(200); if (v != 20100) return 1; std::cout << v << "\n"; return 0; }' > /tmp/h215_cmake/src/main.cpp
+          T0=$(date +%s)
+          cmake -S /tmp/h215_cmake/src -B /tmp/h215_cmake/build -G Ninja
+          cmake --build /tmp/h215_cmake/build
+          ctest --test-dir /tmp/h215_cmake/build --output-on-failure
+          T1=$(date +%s)
+          CMAKE_NINJA_SEC=$((T1 - T0))
+          printf '%s\n' "CMAKE_NINJA_SEC=${CMAKE_NINJA_SEC}" "CTEST_OK=YES" "HEAVY_215_CMAKE_OK=YES"
+
+  artifact-48mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+    steps:
+      - name: Generate 48MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h215_art
+          mkdir -p /tmp/h215_art
+          dd if=/dev/urandom of=/tmp/h215_art/payload.bin bs=1048576 count=48 status=none
+          UP_BYTES=$(stat -f%z /tmp/h215_art/payload.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h215_art/payload.bin | awk '{print $1}')
+          printf '%s\n' "sha=${UP_SHA}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "UP_BYTES=${UP_BYTES}" "UP_SHA=${UP_SHA}"
+      - name: Upload 48MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h215-payload-48mb
+          path: /tmp/h215_art/payload.bin
+          retention-days: 1
+
+  artifact-48mb-verify:
+    needs: artifact-48mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download 48MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h215-payload-48mb
+          path: /tmp/h215_dl
+      - name: Verify 48MiB SHA256
+        env:
+          EXPECTED_SHA: ${{ needs.artifact-48mb-upload.outputs.sha }}
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h215_dl/payload.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h215_dl/payload.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=${DL_BYTES}" "DL_SHA=${DL_SHA}" "EXPECTED_SHA=${EXPECTED_SHA}"
+          test "${DL_BYTES}" -eq 50331648
+          test "${DL_SHA}" = "${EXPECTED_SHA}"
+          printf '%s\n' "HEAVY_215_ART48_OK=YES"
