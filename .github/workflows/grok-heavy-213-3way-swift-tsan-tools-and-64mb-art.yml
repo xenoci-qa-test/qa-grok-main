@@ -1,0 +1,88 @@
+name: grok-heavy-213-3way-swift-tsan-tools-and-64mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-tsan-and-filter-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run SwiftPM TSan and filtered tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize thread
+          T1=$(date +%s)
+          TSAN_TEST_SEC=$((T1 - T0))
+          T2=$(date +%s)
+          swift test --filter CounterTests
+          T3=$(date +%s)
+          FILTER_TEST_SEC=$((T3 - T2))
+          printf '%s\n' "TSAN_TEST_SEC=${TSAN_TEST_SEC}" "FILTER_TEST_SEC=${FILTER_TEST_SEC}" "HEAVY_213_TSAN_OK=YES"
+
+  swiftlint-xcbeautify-and-openssl:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run swiftlint xcbeautify and openssl check
+        run: |
+          set -euo pipefail
+          LINT_VER=$(swiftlint version)
+          XC_VER=$(xcbeautify --version)
+          OSSL_VER=$(openssl version)
+          LINT_COUNT=$(swiftlint lint --quiet 2>/dev/null | wc -l | tr -d ' ' || true)
+          T0=$(date +%s)
+          swift test 2>&1 | xcbeautify
+          T1=$(date +%s)
+          PIPE_SEC=$((T1 - T0))
+          PKG_OSSL_SHA=$(openssl dgst -sha256 Package.swift | awk '{print $2}')
+          printf '%s\n' "LINT_VER=${LINT_VER}" "XC_VER=${XC_VER}" "OSSL_VER=${OSSL_VER}" "LINT_COUNT=${LINT_COUNT}" "PIPE_SEC=${PIPE_SEC}" "PKG_OSSL_SHA=${PKG_OSSL_SHA}" "HEAVY_213_TOOLS_OK=YES"
+
+  artifact-64mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+    steps:
+      - name: Generate 64MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h213_art
+          mkdir -p /tmp/h213_art
+          dd if=/dev/urandom of=/tmp/h213_art/payload.bin bs=1048576 count=64 status=none
+          UP_BYTES=$(stat -f%z /tmp/h213_art/payload.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h213_art/payload.bin | awk '{print $1}')
+          printf '%s\n' "sha=${UP_SHA}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "UP_BYTES=${UP_BYTES}" "UP_SHA=${UP_SHA}"
+      - name: Upload 64MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h213-payload-64mb
+          path: /tmp/h213_art/payload.bin
+          retention-days: 1
+
+  artifact-64mb-verify:
+    needs: artifact-64mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download 64MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h213-payload-64mb
+          path: /tmp/h213_dl
+      - name: Verify 64MiB SHA256
+        env:
+          EXPECTED_SHA: ${{ needs.artifact-64mb-upload.outputs.sha }}
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h213_dl/payload.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h213_dl/payload.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=${DL_BYTES}" "DL_SHA=${DL_SHA}" "EXPECTED_SHA=${EXPECTED_SHA}"
+          test "${DL_BYTES}" -eq 67108864
+          test "${DL_SHA}" = "${EXPECTED_SHA}"
+          printf '%s\n' "HEAVY_213_ART64_OK=YES"
