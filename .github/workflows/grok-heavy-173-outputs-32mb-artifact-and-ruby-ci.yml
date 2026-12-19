@@ -1,0 +1,78 @@
+name: grok-heavy-173-outputs-32mb-artifact-and-ruby-ci
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-release-and-32mb-up:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      payload_sha: ${{ steps.gen.outputs.payload_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Build release run tests and create 32MB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift build -c release
+          T1=$(date +%s)
+          swift test
+          T2=$(date +%s)
+          echo "REL_SEC=$((T1 - T0)) TEST_SEC=$((T2 - T1))"
+          dd if=/dev/urandom of=/tmp/h173_32mb.bin bs=1048576 count=32 status=none
+          SHA=$(shasum -a 256 /tmp/h173_32mb.bin | awk '{print $1}')
+          echo "UP_SHA=$SHA"
+          echo "payload_sha=$SHA" >> "$GITHUB_OUTPUT"
+      - name: Upload 32MB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h173-32mb-bundle
+          path: /tmp/h173_32mb.bin
+          retention-days: 1
+
+  artifact-32mb-down-verify:
+    runs-on: xenobox-macos-latest
+    needs: swift-release-and-32mb-up
+    timeout-minutes: 15
+    steps:
+      - name: Download 32MB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h173-32mb-bundle
+          path: /tmp/h173_dl
+      - name: Verify downloaded size and SHA256 against job output
+        run: |
+          set -euo pipefail
+          EXPECTED="${{ needs.swift-release-and-32mb-up.outputs.payload_sha }}"
+          ACTUAL=$(shasum -a 256 /tmp/h173_dl/h173_32mb.bin | awk '{print $1}')
+          BYTES=$(stat -f%z /tmp/h173_dl/h173_32mb.bin)
+          echo "EXPECTED_SHA=$EXPECTED"
+          echo "ACTUAL_SHA=$ACTUAL"
+          echo "DL_BYTES=$BYTES"
+          test "$BYTES" = "33554432"
+          test "$EXPECTED" = "$ACTUAL"
+          echo "HEAVY_173_ARTIFACT_MATCH=YES"
+
+  ruby-ci-toolchain-and-swift-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Check Ruby CocoaPods Fastlane Brew and run Swift tests
+        run: |
+          set -euo pipefail
+          echo "RUBY=$(ruby -v)"
+          echo "BUNDLER=$(bundle -v)"
+          echo "POD=$(pod --version)"
+          echo "BREW=$(brew --version | awk 'NR==1{print}')"
+          echo "GH=$(gh --version | awk 'NR==1{print}')"
+          echo "COMMIT_COUNT=$(git rev-list --count HEAD)"
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_173_TOOLS_OK=YES"
