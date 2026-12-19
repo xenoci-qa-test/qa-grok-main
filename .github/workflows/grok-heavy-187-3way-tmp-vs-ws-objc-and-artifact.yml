@@ -1,0 +1,123 @@
+name: grok-heavy-187-3way-tmp-vs-ws-objc-and-artifact
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ws-vs-tmp-swift-build-and-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compare swift test in workspace vs tmp git bundle clone
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          WS_TEST_SEC=$((T1 - T0))
+
+          rm -rf /tmp/h187-repo.bundle /tmp/h187-clone
+          git bundle create /tmp/h187-repo.bundle HEAD
+          git clone /tmp/h187-repo.bundle /tmp/h187-clone
+
+          T2=$(date +%s)
+          (cd /tmp/h187-clone && swift test)
+          T3=$(date +%s)
+          TMP_TEST_SEC=$((T3 - T2))
+
+          BUNDLE_BYTES=$(stat -f %z /tmp/h187-repo.bundle)
+          printf '%s\n' "WS_TEST_SEC=$WS_TEST_SEC"
+          printf '%s\n' "TMP_TEST_SEC=$TMP_TEST_SEC"
+          printf '%s\n' "BUNDLE_BYTES=$BUNDLE_BYTES"
+          printf '%s\n' "HEAVY_187_WS_TMP_OK=YES"
+
+  swift-manifest-and-objc-universal:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Parse SwiftPM JSON manifest and build universal ObjC binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          swift package describe --type json > /tmp/h187-desc.json
+          python3 -c 'import json; d = json.load(open("/tmp/h187-desc.json")); print("PKG_NAME=" + str(d.get("name"))); print("TARGET_COUNT=" + str(len(d.get("targets", []))))'
+
+          mkdir -p /tmp/h187-objc
+          printf '%s\n' \
+            '#import <Foundation/Foundation.h>' \
+            'int main(void) {' \
+            '  @autoreleasepool {' \
+            '    NSString *s = [@"xenobox-objc" uppercaseString];' \
+            '    printf("OBJC_OUT=%s\n", [s UTF8String]);' \
+            '  }' \
+            '  return 0;' \
+            '}' > /tmp/h187-objc/main.m
+
+          clang -fobjc-arc -arch arm64 -framework Foundation /tmp/h187-objc/main.m -o /tmp/h187-objc/bin_arm64
+          clang -fobjc-arc -arch x86_64 -framework Foundation /tmp/h187-objc/main.m -o /tmp/h187-objc/bin_x86_64
+          lipo -create /tmp/h187-objc/bin_arm64 /tmp/h187-objc/bin_x86_64 -output /tmp/h187-objc/bin_universal
+          ARCHS=$(lipo -archs /tmp/h187-objc/bin_universal)
+          OUT=$(/tmp/h187-objc/bin_universal)
+          printf '%s\n' "OBJC_ARCHS=$ARCHS"
+          printf '%s\n' "$OUT"
+          test "$OUT" = "OBJC_OUT=XENOBOX-OBJC"
+          printf '%s\n' "HEAVY_187_OBJC_OK=YES"
+
+  artifact-32mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.gen.outputs.sha256 }}
+    steps:
+      - name: Generate 32MiB payload and checksum
+        id: gen
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h187-art
+          dd if=/dev/urandom of=/tmp/h187-art/payload32.bin bs=1048576 count=32 status=none
+          SHA=$(shasum -a 256 /tmp/h187-art/payload32.bin | awk '{print $1}')
+          BYTES=$(stat -f %z /tmp/h187-art/payload32.bin)
+          printf '%s\n' "UP_BYTES=$BYTES"
+          printf '%s\n' "UP_SHA=$SHA"
+          printf '%s\n' "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 32MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h187-payload-32mb
+          path: /tmp/h187-art/payload32.bin
+          retention-days: 1
+
+  artifact-32mb-verify:
+    runs-on: xenobox-macos-latest
+    needs: artifact-32mb-upload
+    timeout-minutes: 15
+    steps:
+      - name: Download 32MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h187-payload-32mb
+          path: /tmp/h187-dl
+
+      - name: Verify downloaded SHA256
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.artifact-32mb-upload.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f %z /tmp/h187-dl/payload32.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h187-dl/payload32.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=$DL_BYTES"
+          printf '%s\n' "EXPECTED_SHA=$EXPECTED_SHA"
+          printf '%s\n' "DL_SHA=$DL_SHA"
+          test "$DL_SHA" = "$EXPECTED_SHA"
+          printf '%s\n' "HEAVY_187_ART_OK=YES"
