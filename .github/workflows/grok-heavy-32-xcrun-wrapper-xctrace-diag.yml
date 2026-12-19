@@ -1,0 +1,133 @@
+name: grok-heavy-32-xcrun-wrapper-xctrace-diag
+
+on:
+  workflow_dispatch:
+
+jobs:
+  xcrun-xctrace-plugin:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 4
+    steps:
+      - name: Inspect xcrun wrapper stdout vs stderr
+        run: |
+          set -euo pipefail
+          which -a xcrun || true
+          file "$(command -v xcrun)" || true
+
+          xcrun --find clang > /tmp/qa32-out1.txt 2> /tmp/qa32-err1.txt
+          xcrun notarytool --version > /tmp/qa32-out2.txt 2> /tmp/qa32-err2.txt
+          echo "=== CALL1 STDOUT ===" && cat /tmp/qa32-out1.txt
+          echo "=== CALL1 STDERR ===" && cat /tmp/qa32-err1.txt
+          echo "=== CALL2 STDOUT ===" && cat /tmp/qa32-out2.txt
+          echo "=== CALL2 STDERR ===" && cat /tmp/qa32-err2.txt
+          echo "XCRUN_WRAPPER_DIAG_OK=YES"
+
+      - name: Diagnose xctrace hang with 15s watchdog
+        run: |
+          set -euo pipefail
+          echo "DEVTOOLS_SECURITY=$(DevToolsSecurity -status 2>&1 || true)"
+          rm -rf /tmp/qa32-trace.trace /tmp/qa32-xctrace.log
+
+          set +e
+          python3 - <<'PY'
+          import subprocess, time
+          t0 = time.monotonic()
+          cmd = [
+              "xcrun", "xctrace", "record",
+              "--template", "Time Profiler",
+              "--time-limit", "2s",
+              "--output", "/tmp/qa32-trace.trace",
+              "--launch", "--", "/bin/sleep", "1",
+          ]
+          p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+          try:
+              out, _ = p.communicate(timeout=15)
+              print(f"XCTRACE_FINISHED RC={p.returncode} ELAPSED_S={time.monotonic()-t0:.2f}")
+              print(out)
+          except subprocess.TimeoutExpired:
+              p.kill()
+              out, _ = p.communicate()
+              print(f"XCTRACE_TIMED_OUT_15S ELAPSED_S={time.monotonic()-t0:.2f}")
+              print(out)
+          PY
+          set -e
+          echo "XCTRACE_DIAG_DONE=YES"
+
+      - name: Test SwiftPM BuildToolPlugin (sandbox-exec)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa32-plugin
+          mkdir -p /tmp/qa32-plugin/Plugins/GenPlugin /tmp/qa32-plugin/Sources/GenTool /tmp/qa32-plugin/Sources/App /tmp/qa32-plugin/Tests/AppTests
+
+          cat <<'EOF' > /tmp/qa32-plugin/Package.swift
+          // swift-tools-version: 6.0
+          import PackageDescription
+
+          let package = Package(
+              name: "PluginQA",
+              platforms: [.macOS(.v14)],
+              targets: [
+                  .executableTarget(name: "GenTool"),
+                  .plugin(
+                      name: "GenPlugin",
+                      capability: .buildTool(),
+                      dependencies: ["GenTool"]
+                  ),
+                  .target(
+                      name: "App",
+                      plugins: [.plugin(name: "GenPlugin")]
+                  ),
+                  .testTarget(
+                      name: "AppTests",
+                      dependencies: ["App"]
+                  ),
+              ]
+          )
+          EOF
+
+          cat <<'EOF' > /tmp/qa32-plugin/Sources/GenTool/main.swift
+          import Foundation
+          let outPath = CommandLine.arguments[1]
+          let code = "public enum Generated { public static let value = 4242 }\n"
+          try code.write(toFile: outPath, atomically: true, encoding: .utf8)
+          EOF
+
+          cat <<'EOF' > /tmp/qa32-plugin/Plugins/GenPlugin/plugin.swift
+          import PackagePlugin
+
+          @main
+          struct GenPlugin: BuildToolPlugin {
+              func createBuildCommands(context: PluginContext, target: Target) async throws -> [Command] {
+                  let tool = try context.tool(named: "GenTool")
+                  let outFile = context.pluginWorkDirectoryURL.appending(path: "Generated.swift")
+                  return [
+                      .buildCommand(
+                          displayName: "Generate Generated.swift",
+                          executable: tool.url,
+                          arguments: [outFile.path],
+                          inputFiles: [],
+                          outputFiles: [outFile]
+                      )
+                  ]
+              }
+          }
+          EOF
+
+          cat <<'EOF' > /tmp/qa32-plugin/Sources/App/App.swift
+          public func generatedValue() -> Int { Generated.value }
+          EOF
+
+          cat <<'EOF' > /tmp/qa32-plugin/Tests/AppTests/AppTests.swift
+          import Testing
+          @testable import App
+
+          @Test func pluginGeneratedCodeWorks() {
+              #expect(generatedValue() == 4242)
+          }
+          EOF
+
+          cd /tmp/qa32-plugin
+          T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          swift test
+          T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "BUILD_TOOL_PLUGIN_TEST_MS=$((T1 - T0)) BUILD_TOOL_PLUGIN_OK=YES"
