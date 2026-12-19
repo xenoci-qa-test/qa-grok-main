@@ -1,0 +1,56 @@
+name: grok-heavy-09-matrix-artifact100m
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-and-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [debug, release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift build and create 50MB artifact
+        run: |
+          set -euo pipefail
+          echo "CONFIG=${{ matrix.config }}"
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize || true
+          t0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c "${{ matrix.config }}"
+          t1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_BUILD_${{ matrix.config }}_MS=$((t1 - t0))"
+          mkdir -p out-artifact
+          dd if=/dev/urandom of="out-artifact/payload-${{ matrix.config }}.bin" bs=1m count=50 status=none
+          shasum -a 256 "out-artifact/payload-${{ matrix.config }}.bin" | awk '{print $1}' > "out-artifact/payload-${{ matrix.config }}.sha256"
+          cat "out-artifact/payload-${{ matrix.config }}.sha256"
+      - name: Upload 50MB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-09-${{ matrix.config }}-${{ github.run_id }}
+          path: out-artifact/
+          retention-days: 1
+
+  verify-download:
+    needs: build-and-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download all 100MB artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+      - name: Verify SHA-256 integrity of both 50MB payloads
+        run: |
+          set -euo pipefail
+          ls -lh downloaded/*
+          for cfg in debug release; do
+            dir="downloaded/heavy-09-${cfg}-${GITHUB_RUN_ID}"
+            expected=$(cat "${dir}/payload-${cfg}.sha256")
+            actual=$(shasum -a 256 "${dir}/payload-${cfg}.bin" | awk '{print $1}')
+            echo "CFG=${cfg} EXPECTED=${expected} ACTUAL=${actual}"
+            test "$expected" = "$actual"
+          done
+          echo "ALL_100MB_SHA256_MATCH=OK"
