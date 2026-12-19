@@ -1,0 +1,149 @@
+name: grok-heavy-24-dag-artifacts-memstress
+
+on:
+  workflow_dispatch:
+
+jobs:
+  prep:
+    runs-on: xenobox-macos-latest
+    outputs:
+      payload_sha: ${{ steps.gen.outputs.payload_sha }}
+      prep_ts: ${{ steps.gen.outputs.prep_ts }}
+    steps:
+      - name: Generate 32MB binary payload
+        id: gen
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa24-prep
+          dd if=/dev/urandom of=/tmp/qa24-prep/payload.bin bs=1m count=32 status=none
+          SHA="$(shasum -a 256 /tmp/qa24-prep/payload.bin | awk '{print $1}')"
+          TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "payload_sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "prep_ts=${TS}" >> "$GITHUB_OUTPUT"
+          echo "PREP_SHA=${SHA}"
+          echo "PREP_TS=${TS}"
+
+      - name: Upload prep payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa24-prep-payload
+          path: /tmp/qa24-prep/payload.bin
+          retention-days: 1
+
+  worker:
+    needs: prep
+    runs-on: xenobox-macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [alpha, beta]
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Download prep payload across runners
+        uses: actions/download-artifact@v4
+        with:
+          name: qa24-prep-payload
+          path: /tmp/qa24-in
+
+      - name: Verify cross-runner artifact, 3GB RAM pressure & CPU throughput
+        env:
+          EXPECTED_SHA: ${{ needs.prep.outputs.payload_sha }}
+          PREP_TS: ${{ needs.prep.outputs.prep_ts }}
+          SLOT: ${{ matrix.slot }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(shasum -a 256 /tmp/qa24-in/payload.bin | awk '{print $1}')"
+          echo "SLOT=${SLOT} PREP_TS=${PREP_TS}"
+          echo "EXPECTED_SHA=${EXPECTED_SHA}"
+          echo "ACTUAL_SHA=${ACTUAL_SHA}"
+          test "${ACTUAL_SHA}" = "${EXPECTED_SHA}"
+
+          NCPU="$(sysctl -n hw.ncpu)"
+          MEM_GB="$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))"
+          echo "HOST_NCPU=${NCPU} HOST_MEM_GB=${MEM_GB}"
+          echo "SWAP_BEFORE=$(sysctl -n vm.swapusage)"
+
+          python3 - <<'PY'
+          import time, hashlib, concurrent.futures, os
+
+          # 1) 3GB RAM allocation + page touch
+          t0 = time.monotonic()
+          chunk = 64 * 1024 * 1024
+          blocks = []
+          for i in range(48):  # 48 * 64MB = 3072MB
+              b = bytearray(chunk)
+              b[0] = i % 251
+              b[-1] = (i * 7) % 251
+              blocks.append(b)
+          alloc_ms = int((time.monotonic() - t0) * 1000)
+          checksum = sum(b[0] + b[-1] for b in blocks)
+          del blocks
+          print(f"MEM_3GB_ALLOC_TOUCH_MS={alloc_ms} CHECKSUM={checksum}")
+
+          # 2) Multi-core SHA-256 CPU burn across all vCPUs
+          t1 = time.monotonic()
+          data = b"x" * (4 * 1024 * 1024)
+          def burn(_):
+              h = data
+              for _ in range(25):
+                  h = hashlib.sha256(h).digest() + data[:1024*1024]
+              return h[:8].hex()
+          ncpu = os.cpu_count() or 4
+          with concurrent.futures.ThreadPoolExecutor(max_workers=ncpu) as ex:
+              res = list(ex.map(burn, range(ncpu * 2)))
+          cpu_ms = int((time.monotonic() - t1) * 1000)
+          print(f"CPU_BURN_WORKERS={ncpu} CPU_BURN_MS={cpu_ms} SAMPLES={len(res)}")
+          PY
+
+          echo "SWAP_AFTER=$(sysctl -n vm.swapusage)"
+
+          T_SW0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          swift test
+          T_SW1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "SWIFT_TEST_MS=$((T_SW1 - T_SW0))"
+
+          mkdir -p /tmp/qa24-out
+          cat > "/tmp/qa24-out/slot-${SLOT}.txt" <<EOF
+          SLOT=${SLOT}
+          VERIFY_OK=YES
+          HOST_NCPU=${NCPU}
+          HOST_MEM_GB=${MEM_GB}
+          SWIFT_TEST_MS=$((T_SW1 - T_SW0))
+          EOF
+
+      - name: Upload worker result
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa24-result-${{ matrix.slot }}
+          path: /tmp/qa24-out/slot-${{ matrix.slot }}.txt
+          retention-days: 1
+
+  aggregate:
+    needs: [prep, worker]
+    runs-on: xenobox-macos-latest
+    steps:
+      - name: Download all worker results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: qa24-result-*
+          path: /tmp/qa24-agg
+          merge-multiple: true
+
+      - name: Verify fan-in & write GITHUB_STEP_SUMMARY
+        run: |
+          set -euo pipefail
+          ls -la /tmp/qa24-agg
+          grep -q "VERIFY_OK=YES" /tmp/qa24-agg/slot-alpha.txt
+          grep -q "VERIFY_OK=YES" /tmp/qa24-agg/slot-beta.txt
+          cat /tmp/qa24-agg/slot-alpha.txt
+          echo "---"
+          cat /tmp/qa24-agg/slot-beta.txt
+          {
+            echo "## QA-24 DAG & Memory/CPU Stress Summary"
+            echo "- Prep SHA: \`${{ needs.prep.outputs.payload_sha }}\`"
+            echo "- Prep TS: \`${{ needs.prep.outputs.prep_ts }}\`"
+            echo "- Fan-in: \`alpha\` & \`beta\` verified OK"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "AGGREGATE_OK=YES"
