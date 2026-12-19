@@ -1,0 +1,90 @@
+name: grok-heavy-135-swift-universal-and-git-lfs
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-universal-and-resource-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit runner resources and build universal SwiftPM package
+        run: |
+          set -eu
+          echo "ULIMIT_N=$(ulimit -n)"
+          echo "HW_NCPU=$(sysctl -n hw.ncpu)"
+          echo "HW_MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))"
+          echo "DF_ROOT=$(df -h / | awk 'NR==2 {print $2 "," $4 "," $5}')"
+          if [ -d "/Users/admin/.xenoci-disk" ]; then
+            echo "DF_XENOCI_DISK=$(df -h /Users/admin/.xenoci-disk | awk 'NR==2 {print $2 "," $4 "," $5}')"
+          fi
+
+          U0=$(date +%s)
+          swift build -c release --arch arm64 --arch x86_64 >/tmp/heavy135_univ.log 2>&1
+          U1=$(date +%s)
+          echo "SWIFT_UNIVERSAL_SEC=$((U1 - U0))"
+
+          FAT_OBJ=$(find .build/apple -type f -name "*.o" 2>/dev/null | awk 'NR==1')
+          if [ -n "$FAT_OBJ" ]; then
+            echo "FAT_SAMPLE_LIPO=$(lipo -info "$FAT_OBJ" 2>&1 || true)"
+          fi
+
+          T0=$(date +%s)
+          swift test --parallel >/tmp/heavy135_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_135_UNIVERSAL_SWIFT_OK=YES"
+
+  git-lfs-and-concurrent-https:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify git lfs local roundtrip and 8 concurrent HTTPS fetches
+        run: |
+          set -eu
+          echo "GIT_LFS_VERSION=$(git lfs version)"
+          WORK="/tmp/heavy135_lfs"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+
+          git init --bare "$WORK/remote.git" >/dev/null
+          git clone "$WORK/remote.git" "$WORK/work1" >/dev/null 2>&1
+          cd "$WORK/work1"
+          git config user.name "QA Bot"
+          git config user.email "qa@example.com"
+          git lfs install --local >/dev/null
+          git lfs track "*.bin" >/dev/null
+          dd if=/dev/urandom of=asset.bin bs=1048576 count=4 2>/dev/null
+          ORIG_SHA=$(shasum -a 256 asset.bin | awk '{print $1}')
+          git add .gitattributes asset.bin
+          git commit -m "add lfs asset" >/dev/null
+          git push origin HEAD >/dev/null 2>&1
+
+          cd "$WORK"
+          git clone "$WORK/remote.git" "$WORK/work2" >/dev/null 2>&1
+          cd "$WORK/work2"
+          LFS_COUNT=$(git lfs ls-files | wc -l | tr -d ' ')
+          CLONE_SHA=$(shasum -a 256 asset.bin | awk '{print $1}')
+          echo "LFS_FILES_COUNT=$LFS_COUNT"
+          echo "LFS_SHA_MATCH=$([ "$ORIG_SHA" = "$CLONE_SHA" ] && echo YES || echo NO)"
+          test "$LFS_COUNT" -eq 1
+          test "$ORIG_SHA" = "$CLONE_SHA"
+
+          CODES_FILE="/tmp/heavy135_http_codes.txt"
+          rm -f "$CODES_FILE"
+          for i in 1 2 3 4 5 6 7 8; do
+            curl -sS -o /dev/null -w "%{http_code}\n" https://api.github.com/zen >> "$CODES_FILE" &
+          done
+          wait
+          OK_COUNT=$(grep -c '^200$' "$CODES_FILE" || true)
+          echo "CONCURRENT_HTTP_200=$OK_COUNT"
+          test "$OK_COUNT" -eq 8
+
+          echo "heavy-135 git-lfs and 8x concurrent HTTPS OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_135_LFS_HTTP_OK=YES"
