@@ -1,0 +1,89 @@
+name: grok-heavy-211-3way-sticky-2hit-cache-and-cov
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - name: Sticky pass 1 build and write marker
+        run: |
+          set -euo pipefail
+          WS_REAL=$(pwd -P)
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          PASS1_BUILD_SEC=$((T1 - T0))
+          printf '%s\n' "h211-sticky-${GITHUB_RUN_ID}" > .h211-sticky-marker
+          printf '%s\n' "WS_REAL=${WS_REAL}" "PASS1_BUILD_SEC=${PASS1_BUILD_SEC}" "HEAVY_211_P1_OK=YES"
+
+  sticky-pass2:
+    needs: sticky-pass1
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - name: Sticky pass 2 check marker and build dir
+        run: |
+          set -euo pipefail
+          WS_REAL=$(pwd -P)
+          if [ -f .h211-sticky-marker ]; then
+            STICKY_MARKER_HIT=YES
+          else
+            STICKY_MARKER_HIT=NO
+          fi
+          if [ -d .build ]; then
+            STICKY_BUILD_DIR_HIT=YES
+          else
+            STICKY_BUILD_DIR_HIT=NO
+          fi
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          PASS2_BUILD_SEC=$((T1 - T0))
+          printf '%s\n' "WS_REAL=${WS_REAL}" "STICKY_MARKER_HIT=${STICKY_MARKER_HIT}" "STICKY_BUILD_DIR_HIT=${STICKY_BUILD_DIR_HIT}" "PASS2_BUILD_SEC=${PASS2_BUILD_SEC}" "HEAVY_211_P2_OK=YES"
+
+  actions-cache-v4-recheck:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore cache
+        uses: actions/cache@v4
+        with:
+          path: .h211-cache
+          key: h211-cache-${{ github.run_id }}
+      - name: Populate cache dir
+        run: |
+          set -euo pipefail
+          mkdir -p .h211-cache
+          printf '%s\n' "h211-${GITHUB_RUN_ID}" > .h211-cache/item.txt
+          printf '%s\n' "CACHE_POPULATED=YES"
+
+  swift-release-and-codecov:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release build and code coverage summary
+        run: |
+          set -euo pipefail
+          PKG_NAME=$(swift package describe --type json | jq -r '.name')
+          T0=$(date +%s)
+          swift build -c release
+          T1=$(date +%s)
+          REL_BUILD_SEC=$((T1 - T0))
+          T2=$(date +%s)
+          swift test --enable-code-coverage
+          T3=$(date +%s)
+          COV_TEST_SEC=$((T3 - T2))
+          COV_JSON=$(swift test --show-codecov-path)
+          COV_PCT=$(jq -r '.data[0].totals.lines.percent | (. * 100 | round) / 100' "${COV_JSON}")
+          printf '%s\n' "PKG_NAME=${PKG_NAME}" "REL_BUILD_SEC=${REL_BUILD_SEC}" "COV_TEST_SEC=${COV_TEST_SEC}" "COV_PCT=${COV_PCT}" "HEAVY_211_COV_OK=YES"
