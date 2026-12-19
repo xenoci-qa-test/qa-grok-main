@@ -1,0 +1,79 @@
+name: grok-heavy-107-swift-xunit-live-brew-install-and-ruby-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-xunit-and-symbolgraph:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift test xunit output and swift-symbolgraph-extract
+        run: |
+          set -eu
+          mkdir -p /tmp/qa107-sg
+          swift package describe --type json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("PKG_NAME=" + d["name"] + " TARGETS=" + str(len(d["targets"])))'
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --parallel --xunit-output /tmp/qa107-xunit.xml
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_XUNIT_MS=$((E1 - S1))"
+          test -s /tmp/qa107-xunit.xml
+          echo "XUNIT_BYTES=$(stat -f%z /tmp/qa107-xunit.xml)"
+          python3 -c 'import xml.etree.ElementTree as ET; r=ET.parse("/tmp/qa107-xunit.xml").getroot(); print("XUNIT_ROOT=" + r.tag + " TESTS=" + str(r.attrib.get("tests","")) + " FAILURES=" + str(r.attrib.get("failures","")))'
+
+          BIN_DIR=$(swift build --show-bin-path)
+          xcrun swift-symbolgraph-extract \
+            -module-name QACore \
+            -target arm64-apple-macosx15.0 \
+            -I "$BIN_DIR" \
+            -output-dir /tmp/qa107-sg
+          SG_COUNT=$(find /tmp/qa107-sg -name "*.symbols.json" | wc -l | tr -d ' ')
+          echo "SYMBOLGRAPH_FILES=$SG_COUNT"
+          test "$SG_COUNT" -ge 1
+          echo "HEAVY_107_SWIFT_OK=YES"
+
+  brew-live-install:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Test live Homebrew bottle install and binary execution
+        run: |
+          set -eu
+          PKG=""
+          for c in hyperfine bats-core tree; do
+            if ! command -v "$c" >/dev/null 2>&1; then
+              PKG="$c"
+              break
+            fi
+          done
+          PKG="${PKG:-hyperfine}"
+          echo "BREW_TARGET_PKG=$PKG"
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install "$PKG"
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "BREW_INSTALL_MS=$((E1 - S1))"
+          which "$PKG"
+          "$PKG" --version | head -n 1
+          echo "HEAVY_107_BREW_OK=YES"
+
+  ruby-bundler-and-gem-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Audit Ruby Bundler Gem Fastlane paths and HTTPS
+        run: |
+          set -eu
+          echo "RUBY_PATH=$(which ruby)"
+          echo "RUBY_VER=$(ruby --version)"
+          echo "GEM_PATH=$(which gem)"
+          echo "GEM_VER=$(gem --version)"
+          echo "BUNDLE_PATH=$(which bundle)"
+          echo "BUNDLE_VER=$(bundle --version)"
+          echo "FASTLANE_PATH=$(which fastlane || echo MISSING)"
+          echo "POD_PATH=$(which pod || echo MISSING)"
+          ruby -rnet/http -ruri -rjson -e 'u=URI("https://api.github.com/zen"); res=Net::HTTP.get_response(u); puts "RUBY_HTTPS_CODE=" + res.code.to_s'
+          echo "HEAVY_107_RUBY_OK=YES"
