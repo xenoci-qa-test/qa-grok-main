@@ -1,0 +1,114 @@
+name: grok-heavy-189-matrix-cancel-and-recovery-roundtrip
+
+on:
+  workflow_dispatch:
+
+jobs:
+  matrix-cancel-and-failfast:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        lane: [fast-pass, intentional-fail, slow-cancel]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Execute matrix lane
+        shell: bash
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "LANE=$LANE"
+          if [ "$LANE" = "fast-pass" ]; then
+            T0=$(date +%s)
+            swift test
+            T1=$(date +%s)
+            printf '%s\n' "FAST_PASS_SEC=$((T1 - T0))"
+            printf '%s\n' "HEAVY_189_FAST_OK=YES"
+          elif [ "$LANE" = "intentional-fail" ]; then
+            swift build
+            sleep 12
+            printf '%s\n' "INTENTIONAL_FAIL_TRIGGER=YES"
+            exit 1
+          else
+            printf '%s\n' "SLOW_CANCEL_STARTED=YES"
+            i=0
+            while [ "$i" -lt 45 ]; do
+              i=$((i + 1))
+              printf '%s\n' "SLOW_TICK=$i"
+              sleep 2
+            done
+          fi
+
+  recovery-after-fail-and-xc266-test:
+    runs-on: xenobox-macos-latest
+    needs: matrix-cancel-and-failfast
+    if: always()
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.rec.outputs.sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run recovery swift test and build report payload
+        id: rec
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+            printf '%s\n' "USED_XCODE_266=YES"
+          else
+            printf '%s\n' "USED_XCODE_266=NO"
+          fi
+          xcodebuild -version || true
+          T0=$(date +%s)
+          swift test --parallel
+          T1=$(date +%s)
+          printf '%s\n' "RECOVERY_TEST_SEC=$((T1 - T0))"
+
+          mkdir -p /tmp/h189-rec
+          dd if=/dev/urandom of=/tmp/h189-rec/recovery16.bin bs=1048576 count=16 status=none
+          SHA=$(shasum -a 256 /tmp/h189-rec/recovery16.bin | awk '{print $1}')
+          BYTES=$(stat -f %z /tmp/h189-rec/recovery16.bin)
+          printf '%s\n' "REC_UP_BYTES=$BYTES"
+          printf '%s\n' "REC_UP_SHA=$SHA"
+          printf '%s\n' "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "HEAVY_189_REC_UP_OK=YES"
+
+      - name: Upload recovery 16MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h189-recovery-16mb
+          path: /tmp/h189-rec/recovery16.bin
+          retention-days: 1
+
+  recovery-artifact-download-verify:
+    runs-on: xenobox-macos-latest
+    needs: [matrix-cancel-and-failfast, recovery-after-fail-and-xc266-test]
+    if: always() && needs.recovery-after-fail-and-xc266-test.result == 'success'
+    timeout-minutes: 15
+    steps:
+      - name: Download recovery 16MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h189-recovery-16mb
+          path: /tmp/h189-dl
+
+      - name: Verify downloaded recovery SHA256
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.recovery-after-fail-and-xc266-test.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f %z /tmp/h189-dl/recovery16.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h189-dl/recovery16.bin | awk '{print $1}')
+          printf '%s\n' "REC_DL_BYTES=$DL_BYTES"
+          printf '%s\n' "EXPECTED_SHA=$EXPECTED_SHA"
+          printf '%s\n' "REC_DL_SHA=$DL_SHA"
+          test "$DL_SHA" = "$EXPECTED_SHA"
+          printf '%s\n' "HEAVY_189_REC_DL_OK=YES"
