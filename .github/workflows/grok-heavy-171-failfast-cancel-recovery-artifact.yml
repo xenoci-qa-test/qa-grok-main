@@ -1,0 +1,67 @@
+name: grok-heavy-171-failfast-cancel-recovery-artifact
+
+on:
+  workflow_dispatch:
+
+jobs:
+  matrix-cancel-stress:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        role: [fast-pass, intentional-fail, slow-cancel]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Execute matrix role
+        run: |
+          set -euo pipefail
+          ROLE="${{ matrix.role }}"
+          echo "ROLE=$ROLE"
+          if [ "$ROLE" = "fast-pass" ]; then
+            T0=$(date +%s)
+            swift build
+            swift test
+            T1=$(date +%s)
+            echo "FAST_PASS_SEC=$((T1 - T0))"
+            echo "HEAVY_171_FAST_OK=YES"
+          elif [ "$ROLE" = "intentional-fail" ]; then
+            swift build
+            sleep 12
+            echo "INTENTIONAL_FAIL_171=TRIGGERED"
+            exit 1
+          else
+            for i in $(seq 1 30); do
+              echo "SLOW_TICK=$i"
+              sleep 3
+            done
+          fi
+
+  recovery-build-and-artifact:
+    runs-on: xenobox-macos-latest
+    needs: matrix-cancel-stress
+    if: always()
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run recovery release build tests and generate 16MB payload
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift build -c release
+          T1=$(date +%s)
+          swift test
+          T2=$(date +%s)
+          echo "RECOVERY_RELEASE_SEC=$((T1 - T0)) RECOVERY_TEST_SEC=$((T2 - T1))"
+          dd if=/dev/urandom of=/tmp/h171_16mb.bin bs=1048576 count=16 status=none
+          SHA=$(shasum -a 256 /tmp/h171_16mb.bin | awk '{print $1}')
+          echo "PAYLOAD_SHA=$SHA"
+          echo "HEAVY_171_RECOVERY_OK=YES"
+      - name: Upload recovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h171-recovery-16mb
+          path: /tmp/h171_16mb.bin
+          retention-days: 1
