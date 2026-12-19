@@ -1,0 +1,72 @@
+name: grok-heavy-68-xcrun-stderr-cmake-ninja-cli-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  xcrun-cmake-cli-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit xcrun wrapper stdout and stderr on first vs second call
+        run: |
+          set -euo pipefail
+          XCRUN_PATH=$(command -v xcrun || true)
+          echo "XCRUN_PATH=$XCRUN_PATH"
+          ls -la "$XCRUN_PATH" || true
+          file "$XCRUN_PATH" || true
+
+          xcrun --show-sdk-path > /tmp/xc1.out 2> /tmp/xc1.err
+          xcrun --show-sdk-path > /tmp/xc2.out 2> /tmp/xc2.err
+          echo "XCRUN_1_OUT=$(cat /tmp/xc1.out)"
+          echo "XCRUN_1_STDERR_BYTES=$(wc -c < /tmp/xc1.err | tr -d ' ')"
+          echo "XCRUN_1_STDERR_TEXT=$(tr '\n' ' ' < /tmp/xc1.err)"
+          echo "XCRUN_2_STDERR_BYTES=$(wc -c < /tmp/xc2.err | tr -d ' ')"
+          echo "XCRUN_2_STDERR_TEXT=$(tr '\n' ' ' < /tmp/xc2.err)"
+
+      - name: Build and test C++20 project with CMake and Ninja
+        run: |
+          set -euo pipefail
+          if ! command -v cmake >/dev/null 2>&1; then
+            echo "CMAKE_STATUS=MISSING"
+            exit 0
+          fi
+          echo "CMAKE_STATUS=FOUND"
+          cmake --version | head -n 1
+          clang++ --version | head -n 1
+          GEN="Unix Makefiles"
+          if command -v ninja >/dev/null 2>&1; then
+            GEN="Ninja"
+            echo "NINJA_STATUS=FOUND $(ninja --version)"
+          else
+            echo "NINJA_STATUS=MISSING"
+          fi
+
+          PROJ="$PWD/cpp20-qa"
+          rm -rf "$PROJ"
+          mkdir -p "$PROJ"
+          python3 -c "open('$PROJ/CMakeLists.txt','w').write('cmake_minimum_required(VERSION 3.20)\nproject(cpp20_qa LANGUAGES CXX)\nset(CMAKE_CXX_STANDARD 20)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\nenable_testing()\nadd_library(mathlib STATIC mathlib.cpp)\nadd_executable(qa_app main.cpp)\ntarget_link_libraries(qa_app PRIVATE mathlib)\nadd_test(NAME run_qa_app COMMAND qa_app)\n')"
+          python3 -c "open('$PROJ/mathlib.cpp','w').write('#include <numeric>\n#include <vector>\nlong long compute_sum(int n) {\n  std::vector<long long> v(n);\n  std::iota(v.begin(), v.end(), 1);\n  return std::accumulate(v.begin(), v.end(), 0LL);\n}\n')"
+          python3 -c "open('$PROJ/main.cpp','w').write('#include <iostream>\n#include <thread>\n#include <filesystem>\nlong long compute_sum(int n);\nint main() {\n  long long res = 0;\n  std::thread t([&]{ res = compute_sum(10000); });\n  t.join();\n  std::cout << \"CPP20_SUM=\" << res << \" CWD_EXISTS=\" << std::filesystem::exists(\".\") << std::endl;\n  return (res == 50005000) ? 0 : 1;\n}\n')"
+
+          T0=$(python3 -c "import time; print(int(time.time()*1000))")
+          cmake -S "$PROJ" -B "$PROJ/build" -G "$GEN" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$PROJ/build" -j 4
+          ctest --test-dir "$PROJ/build" --output-on-failure
+          T1=$(python3 -c "import time; print(int(time.time()*1000))")
+          echo "CMAKE_CPP20_MS=$((T1 - T0))"
+          echo "CMAKE_CPP20_OK=YES"
+          rm -rf "$PROJ"
+
+      - name: Audit common macOS CI developer CLIs
+        run: |
+          for tool in jq yq gh cmake ninja pkg-config ccache swiftlint swiftformat xcbeautify fastlane pod carthage tuist mint bazel; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "CLI_${tool}=FOUND ($(command -v "$tool"))"
+            else
+              echo "CLI_${tool}=MISSING"
+            fi
+          done
