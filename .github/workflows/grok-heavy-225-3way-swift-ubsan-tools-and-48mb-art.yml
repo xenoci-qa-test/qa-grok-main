@@ -1,0 +1,116 @@
+name: grok-heavy-225-3way-swift-ubsan-tools-and-48mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-ubsan-and-release-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run SwiftPM UBSan and release tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize=undefined
+          T1=$(date +%s)
+          printf '%s\n' "UBSAN_TEST_SEC=$((T1 - T0))"
+
+          T2=$(date +%s)
+          swift test -c release
+          T3=$(date +%s)
+          printf '%s\n' "REL_TEST_SEC=$((T3 - T2))"
+          printf '%s\n' "HEAVY_225_UBSAN_OK=YES"
+
+  cmake-ninja-swiftlint-and-xcbeautify:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build C static lib with CMake Ninja CTest and verify swiftlint plus xcbeautify
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h225-cmake /tmp/h225-build
+          mkdir -p /tmp/h225-cmake
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' > /tmp/h225-cmake/CMakeLists.txt
+          printf '%s\n' 'project(h225 C)' >> /tmp/h225-cmake/CMakeLists.txt
+          printf '%s\n' 'enable_testing()' >> /tmp/h225-cmake/CMakeLists.txt
+          printf '%s\n' 'add_library(h225math STATIC math.c)' >> /tmp/h225-cmake/CMakeLists.txt
+          printf '%s\n' 'add_executable(h225test test.c)' >> /tmp/h225-cmake/CMakeLists.txt
+          printf '%s\n' 'target_link_libraries(h225test PRIVATE h225math)' >> /tmp/h225-cmake/CMakeLists.txt
+          printf '%s\n' 'add_test(NAME math_check COMMAND h225test)' >> /tmp/h225-cmake/CMakeLists.txt
+
+          printf '%s\n' 'int h225_mul(int a, int b) { return a * b; }' > /tmp/h225-cmake/math.c
+          printf '%s\n' 'int h225_mul(int a, int b);' > /tmp/h225-cmake/test.c
+          printf '%s\n' 'int main(void) { return h225_mul(6, 7) == 42 ? 0 : 1; }' >> /tmp/h225-cmake/test.c
+
+          T0=$(date +%s)
+          cmake -S /tmp/h225-cmake -B /tmp/h225-build -G Ninja
+          cmake --build /tmp/h225-build
+          ctest --test-dir /tmp/h225-build --output-on-failure
+          T1=$(date +%s)
+          printf '%s\n' "CMAKE_NINJA_SEC=$((T1 - T0))"
+          printf '%s\n' "CTEST_OK=YES"
+
+          LINT_VER=$(swiftlint version | awk 'NR==1{print}')
+          XC_VER=$(xcbeautify --version | awk 'NR==1{print}')
+          printf '%s\n' "LINT_VER=$LINT_VER"
+          printf '%s\n' "XC_VER=$XC_VER"
+
+          T2=$(date +%s)
+          swift test 2>&1 | xcbeautify
+          T3=$(date +%s)
+          printf '%s\n' "PIPE_SEC=$((T3 - T2))"
+          printf '%s\n' "HEAVY_225_TOOLS_OK=YES"
+
+  artifact-48mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+    steps:
+      - name: Generate 48MB random payload
+        id: gen
+        run: |
+          set -euo pipefail
+          dd if=/dev/urandom of=/tmp/h225-48mb.bin bs=1048576 count=48 status=none
+          UP_BYTES=$(stat -f%z /tmp/h225-48mb.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h225-48mb.bin | awk '{print $1}')
+          printf '%s\n' "UP_BYTES=$UP_BYTES"
+          printf '%s\n' "UP_SHA=$UP_SHA"
+          printf '%s\n' "sha=$UP_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 48MB payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: h225-payload-48mb
+          path: /tmp/h225-48mb.bin
+
+  artifact-48mb-verify:
+    needs: [artifact-48mb-upload]
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download 48MB payload
+        uses: actions/download-artifact@v4
+        with:
+          name: h225-payload-48mb
+          path: /tmp/h225-dl
+
+      - name: Verify 48MB payload SHA
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h225-dl/h225-48mb.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h225-dl/h225-48mb.bin | awk '{print $1}')
+          EXPECTED_SHA="${{ needs.artifact-48mb-upload.outputs.sha }}"
+          printf '%s\n' "DL_BYTES=$DL_BYTES"
+          printf '%s\n' "DL_SHA=$DL_SHA"
+          printf '%s\n' "EXPECTED_SHA=$EXPECTED_SHA"
+          if [ "$DL_BYTES" -ne 50331648 ] || [ "$DL_SHA" != "$EXPECTED_SHA" ]; then
+            printf '%s\n' "VERIFY_FAILED"
+            exit 1
+          fi
+          printf '%s\n' "HEAVY_225_ART48_OK=YES"
