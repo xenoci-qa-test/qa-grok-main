@@ -1,0 +1,96 @@
+name: grok-heavy-129-swift-symbolgraph-and-openssl-node
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-symbolgraph-and-format-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Dump Swift symbol graph and inspect symbols
+        run: |
+          set -eu
+          echo "DEFAULT_XCODE=$(xcode-select -p)"
+          swift --version
+          SWIFT_FMT_VER=$(swift format --version 2>&1 || echo "unavailable")
+          echo "SWIFT_FORMAT_VERSION=$SWIFT_FMT_VER"
+
+          S0=$(date +%s)
+          swift package dump-symbol-graph --output-dir /tmp/heavy129_sg >/tmp/heavy129_sg.log 2>&1
+          S1=$(date +%s)
+          echo "SYMBOLGRAPH_SEC=$((S1 - S0))"
+
+          SG_FILE=$(find /tmp/heavy129_sg -name "*.symbols.json" | awk 'NR==1')
+          echo "SG_FILE=$SG_FILE"
+          test -f "$SG_FILE"
+          SYM_COUNT=$(jq '.symbols | length' "$SG_FILE")
+          echo "SYMBOL_COUNT=$SYM_COUNT"
+          test "$SYM_COUNT" -gt 0
+
+          T0=$(date +%s)
+          swift test --parallel >/tmp/heavy129_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_PARALLEL_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_129_SYMBOLGRAPH_OK=YES"
+
+  openssl-chain-and-node-workers:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify OpenSSL cert chain AES roundtrip and Node worker threads
+        run: |
+          set -eu
+          echo "OPENSSL_VERSION=$(openssl version)"
+          echo "NODE_VERSION=$(node -v)"
+
+          WORK="/tmp/heavy129_tls"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout "$WORK/ca.key" -out "$WORK/ca.pem" \
+            -subj "/CN=Heavy129CA" 2>/dev/null
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$WORK/client.key" -out "$WORK/client.csr" \
+            -subj "/CN=Heavy129Client" 2>/dev/null
+          openssl x509 -req -in "$WORK/client.csr" \
+            -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial \
+            -out "$WORK/client.pem" -days 1 2>/dev/null
+          openssl verify -CAfile "$WORK/ca.pem" "$WORK/client.pem"
+          echo "OPENSSL_VERIFY_OK=YES"
+
+          printf 'heavy-129-aes-payload-0123456789' > "$WORK/plain.txt"
+          openssl enc -aes-256-cbc -pbkdf2 -pass pass:heavy129test -in "$WORK/plain.txt" -out "$WORK/cipher.bin"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:heavy129test -in "$WORK/cipher.bin" -out "$WORK/dec.txt"
+          cmp -s "$WORK/plain.txt" "$WORK/dec.txt"
+          echo "OPENSSL_AES_OK=YES"
+
+          node -e '
+          const { Worker, isMainThread, parentPort, workerData } = require("worker_threads");
+          if (isMainThread) {
+            Promise.all([1, 2, 3, 4].map((n) => new Promise((res, rej) => {
+              const w = new Worker(__filename, { workerData: n });
+              w.on("message", res);
+              w.on("error", rej);
+            }))).then(async (vals) => {
+              const total = vals.reduce((a, b) => a + b, 0);
+              console.log("NODE_WORKERS_SUM=" + total);
+              if (total !== 100) process.exit(1);
+              const r = await fetch("https://api.github.com/zen");
+              console.log("NODE_FETCH_STATUS=" + r.status);
+              if (r.status !== 200) process.exit(1);
+            });
+          } else {
+            parentPort.postMessage(workerData * 10);
+          }
+          '
+
+          echo "heavy-129 OpenSSL and Node workers OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_129_OPENSSL_NODE_OK=YES"
