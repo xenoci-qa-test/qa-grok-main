@@ -1,0 +1,98 @@
+name: grok-heavy-86-setup-java-py-cext-esbuild-npm
+
+on:
+  workflow_dispatch:
+
+jobs:
+  java-pycext-esbuild:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 via actions setup-java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Compile and run Java 21 check
+        run: |
+          set -euo pipefail
+          echo "JAVA_HOME=${JAVA_HOME:-UNSET}"
+          echo "JAVA_VER=$(java -version 2>&1 | awk 'NR==1{print; exit}')"
+          mkdir -p /tmp/qa-java-86
+          python3 -c '
+          import pathlib
+          pathlib.Path("/tmp/qa-java-86/Hello86.java").write_text(
+              "public class Hello86 {\n"
+              "  public static void main(String[] args) {\n"
+              "    System.out.println(\"JAVA_OUT=\" + (21 * 2) + \" arch=\" + System.getProperty(\"os.arch\"));\n"
+              "  }\n"
+              "}\n"
+          )
+          '
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          javac /tmp/qa-java-86/Hello86.java
+          java -cp /tmp/qa-java-86 Hello86
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          rm -rf /tmp/qa-java-86
+          echo "JAVA_BUILD_RUN_MS=$((END_MS - START_MS))"
+          echo "JAVA_21_OK=YES"
+
+      - name: Compile and import Python native C extension
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-pycext-86
+          python3 -c '
+          import pathlib
+          pathlib.Path("/tmp/qa-pycext-86/qa86mod.c").write_text(
+              "#define PY_SSIZE_T_CLEAN\n"
+              "#include <Python.h>\n"
+              "static PyObject* add2(PyObject* self, PyObject* args) {\n"
+              "  long a, b;\n"
+              "  if (!PyArg_ParseTuple(args, \"ll\", &a, &b)) return NULL;\n"
+              "  return PyLong_FromLong(a + b);\n"
+              "}\n"
+              "static PyMethodDef Methods[] = {\n"
+              "  {\"add2\", add2, METH_VARARGS, \"add two ints\"},\n"
+              "  {NULL, NULL, 0, NULL}\n"
+              "};\n"
+              "static struct PyModuleDef moddef = {PyModuleDef_HEAD_INIT, \"qa86mod\", NULL, -1, Methods};\n"
+              "PyMODINIT_FUNC PyInit_qa86mod(void) { return PyModule_Create(&moddef); }\n"
+          )
+          '
+          INC=$(python3 -c 'import sysconfig; print(sysconfig.get_path("include"))')
+          EXT=$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          clang -O2 -bundle -undefined dynamic_lookup -I"$INC" /tmp/qa-pycext-86/qa86mod.c -o "/tmp/qa-pycext-86/qa86mod${EXT}"
+          RES=$(PYTHONPATH=/tmp/qa-pycext-86 python3 -c 'import qa86mod; print(qa86mod.add2(19, 23))')
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          rm -rf /tmp/qa-pycext-86
+          echo "PY_CEXT_RES=$RES"
+          test "$RES" = "42"
+          echo "PY_CEXT_MS=$((END_MS - START_MS))"
+          echo "PY_CEXT_OK=YES"
+
+      - name: Install and run esbuild darwin-arm64 via npm
+        run: |
+          set -euo pipefail
+          WORK_DIR=".qa-esbuild-86"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR"
+          cd "$WORK_DIR"
+          printf '{"name":"qa86","private":true}\n' > package.json
+          printf 'export const msg: string = "xenobox-esbuild-86"; console.log(msg);\n' > entry.ts
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          npm install --no-audit --no-fund esbuild
+          ./node_modules/.bin/esbuild entry.ts --bundle --platform=node --outfile=out.js
+          OUT=$(node out.js)
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cd ..
+          rm -rf "$WORK_DIR"
+          echo "ESBUILD_OUT=$OUT"
+          test "$OUT" = "xenobox-esbuild-86"
+          echo "NPM_ESBUILD_MS=$((END_MS - START_MS))"
+          echo "NPM_ESBUILD_OK=YES"
+          echo "HEAVY_86_ALL_OK=YES"
