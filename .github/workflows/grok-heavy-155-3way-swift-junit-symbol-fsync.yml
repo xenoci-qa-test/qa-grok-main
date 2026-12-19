@@ -1,0 +1,63 @@
+name: grok-heavy-155-3way-swift-junit-symbol-fsync
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-junit-xml-verified:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift WAE release and JUnit report.xml verification
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift build -c release -Xswiftc -warnings-as-errors
+          T1=$(date +%s)
+          echo "SWIFT_WAE_RELEASE_SEC=$((T1 - T0))"
+          rm -rf /tmp/h155_xunit
+          mkdir -p /tmp/h155_xunit
+          T2=$(date +%s)
+          swift test --parallel --num-workers 4 --xunit-output /tmp/h155_xunit/report.xml
+          T3=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T3 - T2))"
+          ls -la /tmp/h155_xunit
+          python3 -c 'import xml.etree.ElementTree as ET; root = ET.parse("/tmp/h155_xunit/report.xml").getroot(); cases = [c.attrib.get("name", "") for c in root.findall(".//testcase")]; print("JUNIT_CASES=" + str(len(cases))); print("JUNIT_NAMES=" + ",".join(cases)); assert len(cases) >= 3'
+          echo "HEAVY_155_SWIFT_JUNIT_OK=YES"
+
+  swift-symbolgraph-extract:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dump Swift symbol graph and count symbols
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          SG_OUT=$(swift package dump-symbol-graph 2>&1)
+          T1=$(date +%s)
+          echo "SYMBOLGRAPH_SEC=$((T1 - T0))"
+          echo "$SG_OUT"
+          SG_DIR=$(find .build -type d -name symbolgraph | sed -n '1p')
+          echo "SG_DIR=$SG_DIR"
+          test -n "$SG_DIR"
+          SG_FILES=$(find "$SG_DIR" -name '*.symbols.json' | wc -l | tr -d ' ')
+          echo "SG_FILES=$SG_FILES"
+          test "$SG_FILES" -ge 1
+          SYM_COUNT=$(python3 -c 'import glob, json, sys; files = glob.glob(sys.argv[1] + "/*.symbols.json"); total = sum(len(json.load(open(f)).get("symbols", [])) for f in files); print(total)' "$SG_DIR")
+          echo "SG_TOTAL_SYMBOLS=$SYM_COUNT"
+          test "$SYM_COUNT" -ge 1
+          echo "HEAVY_155_SYMBOLGRAPH_OK=YES"
+
+  parallel-cpu-and-fsync-bench:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run 4-worker SHA256 stress and fsync latency comparison
+        run: |
+          set -euo pipefail
+          python3 -c 'import hashlib, multiprocessing as mp, os, time; t0 = time.monotonic(); p = mp.Pool(4); res = p.map(lambda i: hashlib.sha256(bytes([i % 256]) * (4 * 1024 * 1024)).hexdigest()[:12], range(16)); p.close(); p.join(); print("MP_SHA256_SEC=" + str(round(time.monotonic() - t0, 2))); print("MP_COUNT=" + str(len(res)))'
+          python3 -c 'import os, time; ws = os.environ["GITHUB_WORKSPACE"]; def bench(path): t0 = time.monotonic(); fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644); [os.write(fd, b"x" * 4096) and os.fsync(fd) for _ in range(100)]; os.close(fd); os.unlink(path); return round((time.monotonic() - t0) * 1000, 1); t_tmp = bench("/tmp/h155_fsync.bin"); t_ws = bench(os.path.join(ws, ".h155_fsync.bin")); print("FSYNC_100_TMP_MS=" + str(t_tmp)); print("FSYNC_100_WS_MS=" + str(t_ws)); print("FSYNC_RATIO=" + str(round(t_ws / max(t_tmp, 0.1), 2)))'
+          echo "HEAVY_155_BENCH_OK=YES"
