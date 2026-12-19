@@ -1,0 +1,79 @@
+name: grok-heavy-117-hdiutil-dmg-and-xcode26-switch
+
+on:
+  workflow_dispatch:
+
+jobs:
+  hdiutil-dmg-create-mount-verify:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Create mount verify and detach macOS DMG disk image
+        run: |
+          set -eu
+          rm -rf /tmp/qa117-dmg
+          mkdir -p /tmp/qa117-dmg/src /tmp/qa117-dmg/mnt /tmp/qa117-dmg/out
+          dd if=/dev/urandom of=/tmp/qa117-dmg/src/payload.bin bs=1m count=8 status=none
+          ORIG_SHA=$(shasum -a 256 /tmp/qa117-dmg/src/payload.bin | awk '{print $1}')
+
+          MOUNTED=""
+          cleanup() {
+            if [ -n "$MOUNTED" ]; then
+              hdiutil detach "$MOUNTED" -force 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          hdiutil create -volname "QA117Vol" -srcfolder /tmp/qa117-dmg/src -ov -format UDZO /tmp/qa117-dmg/out/QA117.dmg
+          hdiutil attach /tmp/qa117-dmg/out/QA117.dmg -nobrowse -readonly -mountpoint /tmp/qa117-dmg/mnt
+          MOUNTED="/tmp/qa117-dmg/mnt"
+          MNT_SHA=$(shasum -a 256 /tmp/qa117-dmg/mnt/payload.bin | awk '{print $1}')
+          hdiutil detach "$MOUNTED"
+          MOUNTED=""
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+
+          echo "DMG_BYTES=$(wc -c < /tmp/qa117-dmg/out/QA117.dmg | tr -d ' ')"
+          echo "DMG_ROUNDTRIP_MS=$((E1 - S1))"
+          echo "DMG_SHA_MATCH=$([ "$ORIG_SHA" = "$MNT_SHA" ] && echo YES || echo NO)"
+          test "$ORIG_SHA" = "$MNT_SHA"
+          echo "HEAVY_117_DMG_OK=YES"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-117-dmg
+          path: /tmp/qa117-dmg/out/QA117.dmg
+          retention-days: 1
+
+  xcode26-switch-and-localhost-tls:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run swift test under Xcode 26.5 and verify local TLS loopback
+        run: |
+          set -eu
+          export DEVELOPER_DIR="/Applications/Xcode_26.5.app/Contents/Developer"
+          echo "SWITCHED_XCODE=$(xcodebuild -version | tr '\n' ' ')"
+          echo "SWITCHED_SWIFT=$(swift --version | head -n 1)"
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "XCODE26_SWIFT_TEST_MS=$((E1 - S1))"
+
+          rm -rf /tmp/qa117-tls
+          mkdir -p /tmp/qa117-tls
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/qa117-tls/key.pem -out /tmp/qa117-tls/cert.pem -days 1 -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1" 2>/dev/null
+
+          python3 -c 'import http.server, ssl, threading; h = http.server.SimpleHTTPRequestHandler; s = http.server.HTTPServer(("127.0.0.1", 18443), h); ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain("/tmp/qa117-tls/cert.pem", "/tmp/qa117-tls/key.pem"); s.socket = ctx.wrap_socket(s.socket, server_side=True); s.handle_request()' &
+          SRV_PID=$!
+          sleep 1
+          HTTP_CODE=$(curl -sS --cacert /tmp/qa117-tls/cert.pem -o /dev/null -w '%{http_code}' https://127.0.0.1:18443/)
+          wait "$SRV_PID" || true
+          echo "LOCAL_TLS_HTTP_CODE=$HTTP_CODE"
+          test "$HTTP_CODE" = "200"
+          echo "HEAVY_117_XCODE26_TLS_OK=YES"
