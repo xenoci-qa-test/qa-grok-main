@@ -1,0 +1,68 @@
+name: grok-heavy-92-universal-rosetta-and-timeout-cancel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  universal-rosetta-and-toolchains:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build universal SwiftPM and C binaries and run under Rosetta 2
+        run: |
+          set -euo pipefail
+          echo "UNAME=$(uname -a)"
+          echo "CPU_NCPU=$(sysctl -n hw.ncpu)"
+          echo "MEM_BYTES=$(sysctl -n hw.memsize)"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release --arch arm64 --arch x86_64 --scratch-path /tmp/qa-92-univ
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFTPM_UNIV_MS=$((T1 - T0))"
+          BIN_PATH=$(swift build -c release --arch arm64 --arch x86_64 --scratch-path /tmp/qa-92-univ --show-bin-path)
+          echo "SWIFTPM_BIN_PATH=$BIN_PATH"
+          ls -la "$BIN_PATH"
+          FOUND_OBJ=$(find "$BIN_PATH" -maxdepth 3 \( -name "*.o" -o -name "*.a" -o -name "*.dylib" -o -type f -perm +111 \) | sort | awk 'NR<=5')
+          echo "SWIFTPM_SAMPLE_ARTIFACTS=$FOUND_OBJ"
+          for f in $FOUND_OBJ; do
+            lipo -info "$f" || true
+          done
+          printf '#include <stdio.h>\n#include <sys/utsname.h>\nint main(void){ struct utsname u; uname(&u); printf("RUN_ARCH=%%s\\n", u.machine); return 0; }\n' > /tmp/qa92.c
+          clang -O2 -arch arm64 -arch x86_64 /tmp/qa92.c -o /tmp/qa92_univ
+          lipo -info /tmp/qa92_univ
+          ARM_OUT=$(arch -arm64 /tmp/qa92_univ)
+          echo "NATIVE_$ARM_OUT"
+          if arch -x86_64 /tmp/qa92_univ > /tmp/qa92_x86.out 2> /tmp/qa92_x86.err; then
+            echo "ROSETTA_OK=YES"
+            echo "ROSETTA_$(cat /tmp/qa92_x86.out)"
+          else
+            echo "ROSETTA_OK=NO"
+            cat /tmp/qa92_x86.err || true
+          fi
+          echo "CMAKE_VER=$(cmake --version 2>/dev/null | awk 'NR==1' || echo MISSING)"
+          echo "NINJA_VER=$(ninja --version 2>/dev/null || echo MISSING)"
+          echo "UNIVERSAL_ROSETTA_DONE=YES"
+
+  timeout-cancel-and-cleanup:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 1
+    steps:
+      - name: Spawn background child and wait for job timeout
+        run: |
+          set -euo pipefail
+          sleep 300 &
+          BG_PID=$!
+          echo "SPAWNED_BG_PID=$BG_PID"
+          i=0
+          while true; do
+            i=$((i + 1))
+            echo "TIMEOUT_TICK=$i TS=$(date -u +%H:%M:%S)"
+            sleep 5
+          done
+
+      - name: Verify cancelled hook runs after timeout
+        if: cancelled()
+        run: |
+          echo "TIMEOUT_CANCELLED_HOOK_RAN=YES TS=$(date -u +%H:%M:%S)"
