@@ -1,0 +1,71 @@
+name: grok-heavy-84-failfast-cancel-setup-node-summary
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cancel-matrix:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        slot: [fast-fail, slow-cancel]
+    steps:
+      - name: Run slot workload
+        run: |
+          set -euo pipefail
+          SLOT="${{ matrix.slot }}"
+          echo "SLOT=$SLOT"
+          echo "START_TS=$(date +%s)"
+          if [ "$SLOT" = "fast-fail" ]; then
+            sleep 8
+            echo "INTENTIONAL_FAIL_TRIGGER=YES"
+            exit 1
+          else
+            for i in $(seq 1 60); do
+              echo "SLOW_TICK=$i"
+              sleep 1
+            done
+          fi
+
+      - name: Cleanup step on cancellation
+        if: cancelled()
+        run: |
+          echo "CANCELLED_HOOK_RAN=YES"
+          echo "CANCEL_TS=$(date +%s)"
+
+  post-cancel-audit:
+    runs-on: xenobox-macos-latest
+    needs: [cancel-matrix]
+    if: always()
+    timeout-minutes: 10
+    steps:
+      - name: Setup Node 22 via actions setup-node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify Node 22 GITHUB_ENV GITHUB_OUTPUT and STEP_SUMMARY
+        id: probe
+        run: |
+          set -euo pipefail
+          echo "MATRIX_RESULT=${{ needs.cancel-matrix.result }}"
+          echo "NODE_BIN=$(command -v node)"
+          echo "NODE_VER=$(node -v)"
+          echo "NPM_VER=$(npm -v)"
+          echo "QA_ENV_VAL=xenobox-84" >> "$GITHUB_ENV"
+          echo "node_ver=$(node -v)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### heavy-84 Audit"
+            echo "- cancel-matrix result: ${{ needs.cancel-matrix.result }}"
+            echo "- node: $(node -v)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Confirm propagated env and output
+        run: |
+          set -euo pipefail
+          echo "READ_ENV=${QA_ENV_VAL:-MISSING}"
+          echo "READ_OUT=${{ steps.probe.outputs.node_ver }}"
+          test "${QA_ENV_VAL:-}" = "xenobox-84"
+          echo "POST_CANCEL_AUDIT_OK=YES"
