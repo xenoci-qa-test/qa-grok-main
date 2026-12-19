@@ -1,0 +1,104 @@
+name: grok-heavy-131-artifact-handoff-and-py315-fts5
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-release-and-artifact-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Swift release run tests and create 64MiB artifact
+        run: |
+          set -eu
+          B0=$(date +%s)
+          swift build -c release >/tmp/heavy131_build.log 2>&1
+          B1=$(date +%s)
+          echo "SWIFT_RELEASE_SEC=$((B1 - B0))"
+
+          T0=$(date +%s)
+          swift test --parallel >/tmp/heavy131_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T1 - T0))"
+
+          OUT="/tmp/heavy131_art"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          dd if=/dev/urandom of="$OUT/payload.bin" bs=1048576 count=64 2>/dev/null
+          shasum -a 256 "$OUT/payload.bin" | awk '{print $1}' > "$OUT/payload.sha256"
+          echo "UPLOAD_SHA=$(cat "$OUT/payload.sha256")"
+          echo "UPLOAD_BYTES=$(wc -c < "$OUT/payload.bin" | tr -d ' ')"
+
+      - name: Upload 64MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-131-blob
+          path: /tmp/heavy131_art
+          retention-days: 1
+
+  python315-mp-and-sqlite-fts5:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Python multiprocessing and SQLite FTS5 WAL test
+        run: |
+          set -eu
+          echo "PYTHON_VERSION=$(python3 --version)"
+          python3 -c '
+          import os, sqlite3, multiprocessing as mp
+          def sq(x):
+              return x * x
+          with mp.Pool(4) as pool:
+              res = sum(pool.map(sq, range(1, 21)))
+          print(f"PY_MP_SUM={res}")
+          assert res == 2870
+          db_path = os.path.join(os.getcwd(), ".heavy131_fts5.db")
+          if os.path.exists(db_path):
+              os.remove(db_path)
+          conn = sqlite3.connect(db_path)
+          conn.execute("PRAGMA journal_mode=WAL")
+          conn.execute("CREATE VIRTUAL TABLE docs USING fts5(title, body)")
+          rows = [(f"doc-{i}", f"xenobox macos runner heavy qa test item {i}") for i in range(500)]
+          conn.executemany("INSERT INTO docs(title, body) VALUES (?, ?)", rows)
+          conn.commit()
+          cnt = conn.execute("SELECT count(*) FROM docs WHERE docs MATCH ?", ("xenobox AND runner",)).fetchone()[0]
+          conn.close()
+          for ext in ("", "-wal", "-shm"):
+              p = db_path + ext
+              if os.path.exists(p):
+                  os.remove(p)
+          print(f"SQLITE_FTS5_MATCHES={cnt}")
+          assert cnt == 500
+          '
+          echo "HEAVY_131_PY_FTS5_OK=YES"
+
+  artifact-download-and-verify:
+    needs: [swift-release-and-artifact-upload]
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 64MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: heavy-131-blob
+          path: /tmp/heavy131_dl
+
+      - name: Verify 64MiB artifact SHA256
+        run: |
+          set -eu
+          EXP=$(cat /tmp/heavy131_dl/payload.sha256)
+          ACT=$(shasum -a 256 /tmp/heavy131_dl/payload.bin | awk '{print $1}')
+          BYTES=$(wc -c < /tmp/heavy131_dl/payload.bin | tr -d ' ')
+          echo "DL_BYTES=$BYTES"
+          echo "DL_EXP_SHA=$EXP"
+          echo "DL_ACT_SHA=$ACT"
+          test "$BYTES" -eq 67108864
+          test "$EXP" = "$ACT"
+          echo "heavy-131 64MiB artifact handoff SHA256 verified" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_131_ARTIFACT_VERIFY_OK=YES"
