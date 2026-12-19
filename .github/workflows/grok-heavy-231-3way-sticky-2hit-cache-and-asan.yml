@@ -1,0 +1,97 @@
+name: grok-heavy-231-3way-sticky-2hit-cache-and-asan
+
+on:
+  workflow_dispatch:
+
+jobs:
+  actions-cache-v4-recheck:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore or save actions cache v4
+        id: cache-v4
+        uses: actions/cache@v4
+        with:
+          path: .h231-cache
+          key: h231-cache-${{ github.run_id }}
+
+      - name: Populate cache directory
+        run: |
+          set -euo pipefail
+          mkdir -p .h231-cache
+          printf '%s\n' "run=${{ github.run_id }}" > .h231-cache/marker.txt
+          ls -la .h231-cache
+          printf '%s\n' "CACHE_HIT=${{ steps.cache-v4.outputs.cache-hit }}"
+          printf '%s\n' "HEAVY_231_CACHE_STEP_OK=YES"
+
+  sticky-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository without cleaning
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Write sticky marker and build pass 1
+        run: |
+          set -euo pipefail
+          printf '%s\n' "sticky-h231-${{ github.run_id }}" > .sticky-h231.txt
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "PASS1_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "HEAVY_231_STICKY_P1_OK=YES"
+
+  sticky-pass2:
+    needs: [sticky-pass1]
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository without cleaning
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Check sticky disk persistence and build pass 2
+        run: |
+          set -euo pipefail
+          if [ -f .sticky-h231.txt ]; then
+            printf '%s\n' "STICKY_MARKER_HIT=YES"
+          else
+            printf '%s\n' "STICKY_MARKER_HIT=NO"
+          fi
+          if [ -d .build ]; then
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=YES"
+          else
+            printf '%s\n' "STICKY_BUILD_DIR_HIT=NO"
+          fi
+          T0=$(date +%s)
+          swift build
+          T1=$(date +%s)
+          printf '%s\n' "PASS2_BUILD_SEC=$((T1 - T0))"
+          printf '%s\n' "HEAVY_231_STICKY_P2_OK=YES"
+
+  swift-asan-and-parallel-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift AddressSanitizer and parallel tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize address
+          T1=$(date +%s)
+          printf '%s\n' "ASAN_TEST_SEC=$((T1 - T0))"
+
+          T2=$(date +%s)
+          swift test --parallel
+          T3=$(date +%s)
+          printf '%s\n' "PAR_TEST_SEC=$((T3 - T2))"
+          printf '%s\n' "HEAVY_231_ASAN_PAR_OK=YES"
