@@ -1,0 +1,84 @@
+name: grok-heavy-66-hfs-clonefile-gtar-rust-cargo
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fs-gtar-and-rust:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test APFS clonefile vs workspace HFS and case sensitivity
+        run: |
+          set -euo pipefail
+          echo "PWD_P=$(pwd -P)"
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          mount | grep -E 'xenoci|Volumes| / ' || true
+
+          dd if=/dev/zero of=/tmp/clone_src.bin bs=1048576 count=4 2>/dev/null
+          if cp -c /tmp/clone_src.bin /tmp/clone_dst.bin 2>/tmp/cp_apfs.err; then
+            echo "APFS_CLONEFILE_OK=YES"
+          else
+            echo "APFS_CLONEFILE_OK=NO"
+            cat /tmp/cp_apfs.err || true
+          fi
+          rm -f /tmp/clone_src.bin /tmp/clone_dst.bin
+
+          dd if=/dev/zero of="$PWD/ws_clone_src.bin" bs=1048576 count=4 2>/dev/null
+          if cp -c "$PWD/ws_clone_src.bin" "$PWD/ws_clone_dst.bin" 2>/tmp/cp_ws.err; then
+            echo "WS_CLONEFILE_OK=YES"
+          else
+            echo "WS_CLONEFILE_OK=NO"
+            cat /tmp/cp_ws.err || true
+          fi
+          rm -f "$PWD/ws_clone_src.bin" "$PWD/ws_clone_dst.bin"
+
+          mkdir -p "$PWD/case_probe"
+          echo "hi" > "$PWD/case_probe/MixedCase.txt"
+          if [ -f "$PWD/case_probe/mixedcase.txt" ]; then
+            echo "WS_CASE_SENSITIVE=NO"
+          else
+            echo "WS_CASE_SENSITIVE=YES"
+          fi
+          rm -rf "$PWD/case_probe"
+
+      - name: Inspect gtar wrapper and relative path resolution
+        run: |
+          GTAR_PATH=$(command -v gtar || true)
+          echo "GTAR_PATH=$GTAR_PATH"
+          if [ -n "$GTAR_PATH" ]; then
+            ls -la "$GTAR_PATH" || true
+            file "$GTAR_PATH" || true
+            "$GTAR_PATH" --version | head -n 2 || true
+            if file "$GTAR_PATH" | grep -qi text; then
+              head -n 60 "$GTAR_PATH" || true
+            fi
+          fi
+          echo "SYMLINK_CHAIN_WORK:"
+          ls -la /Users/admin/actions-runner /Users/admin/actions-runner/_work 2>&1 || true
+
+      - name: Verify Rust toolchain cargo build and test
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            echo "RUST_STATUS=MISSING"
+            exit 0
+          fi
+          echo "RUST_STATUS=FOUND"
+          rustc --version
+          cargo --version
+
+          WORK="$PWD/rust-qa-crate"
+          rm -rf "$WORK"
+          cargo new --lib "$WORK"
+          python3 -c "open('$WORK/src/lib.rs','w').write('use std::thread;\npub fn par_sum(n: u64) -> u64 {\n    let mid = n / 2;\n    let h = thread::spawn(move || (1..=mid).sum::<u64>());\n    let b: u64 = ((mid + 1)..=n).sum();\n    h.join().unwrap() + b\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn check_sum() { assert_eq!(par_sum(10000), 50005000); }\n}\n')"
+
+          T0=$(python3 -c "import time; print(int(time.time()*1000))")
+          (cd "$WORK" && cargo test --release)
+          T1=$(python3 -c "import time; print(int(time.time()*1000))")
+          echo "CARGO_TEST_RELEASE_MS=$((T1 - T0))"
+          echo "RUST_BUILD_TEST_OK=YES"
+          rm -rf "$WORK"
