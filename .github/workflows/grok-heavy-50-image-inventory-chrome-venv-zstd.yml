@@ -22,44 +22,47 @@ jobs:
           echo "BREW_CASKS_COUNT=$(brew list --cask -1 2>/dev/null | wc -l | tr -d ' ')"
           echo "BREW_CASKS=$(brew list --cask -1 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
 
+          rm -rf /tmp/qa50-www
+          mkdir -p /tmp/qa50-www
+          cat <<'EOF' > /tmp/qa50-www/index.html
+          <!doctype html>
+          <html><body style="background:#112233;color:#fff">
+          <h1 id="out">BEFORE</h1>
+          <script>document.getElementById('out').textContent = 'JS_OK_50';</script>
+          </body></html>
+          EOF
+
+          cat <<'EOF' > /tmp/qa50-www/test_chrome.py
+          import http.server, os, subprocess, threading, time
+          os.chdir("/tmp/qa50-www")
+          srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+          port = srv.server_address[1]
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+          chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          url = f"http://127.0.0.1:{port}/index.html"
+          t0 = time.monotonic()
+          dom = subprocess.check_output(
+              [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--dump-dom", url],
+              stderr=subprocess.DEVNULL, text=True, timeout=30
+          )
+          dom_ms = int((time.monotonic() - t0) * 1000)
+          assert "JS_OK_50" in dom
+          shot = "/tmp/qa50-chrome.png"
+          t1 = time.monotonic()
+          subprocess.check_call(
+              [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--window-size=1280,720", f"--screenshot={shot}", url],
+              stderr=subprocess.DEVNULL, timeout=30
+          )
+          shot_ms = int((time.monotonic() - t1) * 1000)
+          srv.shutdown()
+          print(f"CHROME_HEADLESS_DOM_OK=YES ms={dom_ms}")
+          print(f"CHROME_HEADLESS_SHOT_OK=YES bytes={os.path.getsize(shot)} ms={shot_ms}")
+          EOF
+
           CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
           if [ -x "$CHROME" ]; then
             echo "CHROME_VER=$("$CHROME" --version)"
-            rm -rf /tmp/qa50-www
-            mkdir -p /tmp/qa50-www
-            cat <<'EOF' > /tmp/qa50-www/index.html
-            <!doctype html>
-            <html><body style="background:#112233;color:#fff">
-            <h1 id="out">BEFORE</h1>
-            <script>document.getElementById('out').textContent = 'JS_OK_50';</script>
-            </body></html>
-            EOF
-            python3 - <<'EOF'
-            import http.server, os, subprocess, threading, time
-            os.chdir("/tmp/qa50-www")
-            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
-            port = srv.server_address[1]
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-            url = f"http://127.0.0.1:{port}/index.html"
-            t0 = time.monotonic()
-            dom = subprocess.check_output(
-                [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--dump-dom", url],
-                stderr=subprocess.DEVNULL, text=True, timeout=30
-            )
-            dom_ms = int((time.monotonic() - t0) * 1000)
-            assert "JS_OK_50" in dom
-            shot = "/tmp/qa50-chrome.png"
-            t1 = time.monotonic()
-            subprocess.check_call(
-                [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--window-size=1280,720", f"--screenshot={shot}", url],
-                stderr=subprocess.DEVNULL, timeout=30
-            )
-            shot_ms = int((time.monotonic() - t1) * 1000)
-            srv.shutdown()
-            print(f"CHROME_HEADLESS_DOM_OK=YES ms={dom_ms}")
-            print(f"CHROME_HEADLESS_SHOT_OK=YES bytes={os.path.getsize(shot)} ms={shot_ms}")
-            EOF
+            python3 /tmp/qa50-www/test_chrome.py
           else
             echo "CHROME_PRESENT=NO"
           fi
