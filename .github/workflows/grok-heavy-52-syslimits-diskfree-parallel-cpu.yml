@@ -1,0 +1,81 @@
+name: grok-heavy-52-syslimits-diskfree-parallel-cpu
+
+on:
+  workflow_dispatch:
+
+jobs:
+  syslimits-diskfree-parallel-cpu:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Audit disk space, ulimits, kernel limits, locale/TZ, and VM uptime
+        run: |
+          set -euo pipefail
+          echo "UPTIME=$(uptime)"
+          echo "TZ_ENV=${TZ:-unset} DATE_TZ=$(date '+%Y-%m-%d %H:%M:%S %Z %z')"
+          echo "LANG=${LANG:-unset} LC_ALL=${LC_ALL:-unset}"
+          echo "ULIMIT_N=$(ulimit -n) ULIMIT_U=$(ulimit -u)"
+          sysctl kern.maxfiles kern.maxfilesperproc kern.maxproc kern.maxprocperuid
+          echo "=== df -h ==="
+          df -h / "$HOME/.xenoci-disk" 2>/dev/null || df -h /
+          echo "ENV_VAR_COUNT=$(env | wc -l | tr -d ' ')"
+
+      - name: Saturate all cores with 20-file SwiftPM parallel build and zstd -T0 128MB compression
+        run: |
+          set -euo pipefail
+          NCPU=$(sysctl -n hw.ncpu)
+          echo "NCPU=$NCPU"
+          rm -rf /tmp/qa52-pkg
+          mkdir -p /tmp/qa52-pkg/Sources/BigLib /tmp/qa52-pkg/Tests/BigLibTests
+
+          cat <<'EOF' > /tmp/qa52-pkg/Package.swift
+          // swift-tools-version: 6.0
+          import PackageDescription
+          let package = Package(
+            name: "QA52BigLib",
+            platforms: [.macOS(.v14)],
+            products: [.library(name: "BigLib", targets: ["BigLib"])],
+            targets: [
+              .target(name: "BigLib"),
+              .testTarget(name: "BigLibTests", dependencies: ["BigLib"]),
+            ]
+          )
+          EOF
+
+          for i in $(seq 1 20); do
+            printf 'public enum Mod%d {\n  public static func calc(_ x: Int) -> Int { (0..<100).reduce(x) { ($0 &+ $1 &* %d) ^ 0x5A } }\n}\n' "$i" "$i" > "/tmp/qa52-pkg/Sources/BigLib/Mod${i}.swift"
+          done
+
+          cat <<'EOF' > /tmp/qa52-pkg/Tests/BigLibTests/BigLibTests.swift
+          import BigLib
+          import Testing
+          @Test func testAllModules() {
+            #expect(Mod1.calc(1) != 0)
+            #expect(Mod10.calc(10) != 0)
+            #expect(Mod20.calc(20) != 0)
+          }
+          EOF
+
+          cd /tmp/qa52-pkg
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test -j "$NCPU"
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_20FILE_PARALLEL_MS=$((T1 - T0))"
+
+          python3 -c 'import os; open("/tmp/qa52-128m.bin","wb").write(b"XenoBoxQA52" * (12 * 1024 * 1024))'
+          Z0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          zstd -T0 -3 -f /tmp/qa52-128m.bin -o /tmp/qa52-128m.zst
+          Z1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "ZSTD_T0_128MB_MS=$((Z1 - Z0)) OUT_BYTES=$(stat -f%z /tmp/qa52-128m.zst)"
+          rm -f /tmp/qa52-128m.bin /tmp/qa52-128m.zst
+          sysctl vm.swapusage
+
+      - name: Verify TLS 1.3 and git ls-remote over HTTPS
+        run: |
+          set -euo pipefail
+          TLS_OUT="$(curl -sS --tlsv1.3 -o /dev/null -w 'http=%{http_code} ssl=%{ssl_verify_result} t=%{time_total}' https://api.github.com/zen)"
+          echo "TLS13_CHECK=$TLS_OUT"
+          REF="$(git ls-remote https://github.com/apple/swift-algorithms.git HEAD | awk '{print $1}')"
+          echo "GIT_LS_REMOTE_HEAD=$REF"
+          test -n "$REF"
+          echo "HEAVY52_OK=YES"
