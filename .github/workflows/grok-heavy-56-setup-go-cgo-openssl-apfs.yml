@@ -1,0 +1,117 @@
+name: grok-heavy-56-setup-go-cgo-openssl-apfs
+
+on:
+  workflow_dispatch:
+
+jobs:
+  setup-go-cgo-openssl-apfs:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go 1.23 via actions/setup-go@v5
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: false
+
+      - name: Test CGO + go test -race on Apple Silicon macOS
+        run: |
+          set -euo pipefail
+          go version
+          rm -rf /tmp/qa56-go
+          mkdir -p /tmp/qa56-go
+          cd /tmp/qa56-go
+          go mod init qa56cgo
+
+          cat <<'EOF' > main.go
+          package main
+
+          /*
+          #include <stdint.h>
+          int64_t qa_mul(int64_t a, int64_t b) { return a * b; }
+          */
+          import "C"
+          import "fmt"
+
+          func Mul(a, b int64) int64 {
+              return int64(C.qa_mul(C.int64_t(a), C.int64_t(b)))
+          }
+
+          func main() {
+              fmt.Printf("CGO_RESULT=%d\n", Mul(6, 7))
+          }
+          EOF
+
+          cat <<'EOF' > main_test.go
+          package main
+
+          import (
+              "sync"
+              "testing"
+          )
+
+          func TestConcurrentMul(t *testing.T) {
+              var wg sync.WaitGroup
+              for i := int64(1); i <= 16; i++ {
+                  wg.Add(1)
+                  go func(v int64) {
+                      defer wg.Done()
+                      if got := Mul(v, v); got != v*v {
+                          t.Errorf("Mul(%d,%d)=%d", v, v, got)
+                      }
+                  }(i)
+              }
+              wg.Wait()
+          }
+          EOF
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          CGO_ENABLED=1 go run .
+          CGO_ENABLED=1 go test -race -v ./...
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "GO_CGO_RACE_MS=$((T1 - T0))"
+          echo "GO_CGO_RACE_OK=YES"
+
+      - name: Compile & link C binary against Homebrew OpenSSL 3
+        run: |
+          set -euo pipefail
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || echo /opt/homebrew/opt/openssl@3)"
+          echo "OPENSSL_PREFIX=$OPENSSL_PREFIX"
+          test -d "$OPENSSL_PREFIX/include/openssl"
+          rm -rf /tmp/qa56-ssl
+          mkdir -p /tmp/qa56-ssl
+          cat <<'EOF' > /tmp/qa56-ssl/sha.c
+          #include <stdio.h>
+          #include <string.h>
+          #include <openssl/sha.h>
+          int main(void) {
+              const char *msg = "xenobox-qa-56";
+              unsigned char out[SHA256_DIGEST_LENGTH];
+              SHA256((const unsigned char *)msg, strlen(msg), out);
+              for (int i = 0; i < SHA256_DIGEST_LENGTH; i++) printf("%02x", out[i]);
+              printf("\n");
+              return 0;
+          }
+          EOF
+          clang -O2 /tmp/qa56-ssl/sha.c \
+            -I"$OPENSSL_PREFIX/include" \
+            -L"$OPENSSL_PREFIX/lib" \
+            -Wl,-rpath,"$OPENSSL_PREFIX/lib" \
+            -lcrypto \
+            -o /tmp/qa56-ssl/sha
+          GOT="$(/tmp/qa56-ssl/sha)"
+          EXP="$(printf 'xenobox-qa-56' | shasum -a 256 | awk '{print $1}')"
+          echo "OPENSSL_SHA=$GOT"
+          echo "EXPECTED_SHA=$EXP"
+          test "$GOT" = "$EXP"
+          otool -L /tmp/qa56-ssl/sha
+          echo "OPENSSL_LINK_OK=YES"
+
+      - name: Check diskutil APFS info and caffeinate
+        run: |
+          set -euo pipefail
+          diskutil info / | grep -E 'File System|Volume Name|Container|Solid State|SMART|FileVault|APFS' || true
+          caffeinate -t 1 true
+          echo "CAFFEINATE_OK=YES"
