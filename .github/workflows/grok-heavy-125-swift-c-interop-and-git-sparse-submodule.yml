@@ -1,0 +1,93 @@
+name: grok-heavy-125-swift-c-interop-and-git-sparse-submodule
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-c-interop-and-http2:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Build and test SwiftPM C-interop target and check HTTP2 outbound
+        run: |
+          set -eu
+          rm -rf /tmp/qa125-cinterop
+          mkdir -p /tmp/qa125-cinterop/Sources/CQA125/include /tmp/qa125-cinterop/Sources/QA125Swift /tmp/qa125-cinterop/Tests/QA125SwiftTests
+
+          printf '%s\n' \
+            '// swift-tools-version: 6.0' \
+            'import PackageDescription' \
+            'let package = Package(' \
+            '    name: "QA125",' \
+            '    targets: [' \
+            '        .target(name: "CQA125"),' \
+            '        .target(name: "QA125Swift", dependencies: ["CQA125"]),' \
+            '        .testTarget(name: "QA125SwiftTests", dependencies: ["QA125Swift"]),' \
+            '    ]' \
+            ')' \
+            > /tmp/qa125-cinterop/Package.swift
+
+          printf 'int c_mul_add(int a, int b, int c);\n' > /tmp/qa125-cinterop/Sources/CQA125/include/cqa125.h
+          printf '#include "cqa125.h"\nint c_mul_add(int a, int b, int c) { return a * b + c; }\n' > /tmp/qa125-cinterop/Sources/CQA125/cqa125.c
+          printf 'import CQA125\npublic func swiftMulAdd(_ a: Int32, _ b: Int32, _ c: Int32) -> Int32 { c_mul_add(a, b, c) }\n' > /tmp/qa125-cinterop/Sources/QA125Swift/QA125Swift.swift
+          printf 'import Testing\nimport QA125Swift\n@Test func cInteropWorks() { #expect(swiftMulAdd(6, 7, 0) == 42) }\n' > /tmp/qa125-cinterop/Tests/QA125SwiftTests/QA125SwiftTests.swift
+
+          cd /tmp/qa125-cinterop
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "C_INTEROP_TEST_MS=$((E1 - S1))"
+
+          GH_HTTP=$(curl -sS --http2 -o /dev/null -w '%{http_code}:%{http_version}' https://api.github.com/zen)
+          echo "GITHUB_HTTP2=$GH_HTTP"
+          echo "HEAVY_125_CINTEROP_OK=YES"
+
+  git-sparse-submodule-on-sticky-disk:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test git sparse-checkout local submodule and git archive on sticky disk
+        run: |
+          set -eu
+          BASE="${GITHUB_WORKSPACE}/.qa125-git"
+          rm -rf "$BASE"
+          mkdir -p "$BASE/sub-src" "$BASE/parent"
+
+          git -C "$BASE/sub-src" init -q
+          git -C "$BASE/sub-src" config user.email "qa@example.com"
+          git -C "$BASE/sub-src" config user.name "QA Bot"
+          echo "sub-v1" > "$BASE/sub-src/sub.txt"
+          git -C "$BASE/sub-src" add sub.txt
+          git -C "$BASE/sub-src" commit -q -m "init sub"
+
+          git -C "$BASE/parent" init -q
+          git -C "$BASE/parent" config user.email "qa@example.com"
+          git -C "$BASE/parent" config user.name "QA Bot"
+          mkdir -p "$BASE/parent/dirA" "$BASE/parent/dirB"
+          echo "a" > "$BASE/parent/dirA/a.txt"
+          echo "b" > "$BASE/parent/dirB/b.txt"
+          git -C "$BASE/parent" add .
+          git -C "$BASE/parent" commit -q -m "init parent"
+          git -C "$BASE/parent" -c protocol.file.allow=always submodule add -q "$BASE/sub-src" ext/sub
+          git -C "$BASE/parent" commit -q -m "add submodule"
+
+          git clone -q --filter=blob:none --no-checkout "$BASE/parent" "$BASE/sparse"
+          git -C "$BASE/sparse" sparse-checkout init --cone
+          git -C "$BASE/sparse" sparse-checkout set dirA
+          git -C "$BASE/sparse" checkout -q
+          test -f "$BASE/sparse/dirA/a.txt"
+          test ! -f "$BASE/sparse/dirB/b.txt"
+          echo "SPARSE_CHECKOUT_OK=YES"
+
+          git -C "$BASE/parent" archive --format=tar.gz -o "$BASE/parent.tar.gz" HEAD
+          echo "GIT_ARCHIVE_BYTES=$(wc -c < "$BASE/parent.tar.gz" | tr -d ' ')"
+          rm -rf "$BASE"
+
+          {
+            echo "## heavy-125 git sparse-checkout and submodule"
+            echo "- sticky disk sparse-checkout + local submodule + archive: OK"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_125_GIT_OK=YES"
