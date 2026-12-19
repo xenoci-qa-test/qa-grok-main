@@ -1,0 +1,56 @@
+name: grok-heavy-123-xcode-default-drift-and-swift-parallel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  xcode-default-and-xcrun-stderr-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [a, b]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit default Xcode symlinks and first xcrun stderr pollution
+        run: |
+          set -eu
+          echo "SLOT=${{ matrix.slot }}"
+          xcrun --version > /tmp/qa123-xcrun.out 2> /tmp/qa123-xcrun.err || true
+          echo "FIRST_XCRUN_STDERR_BYTES=$(wc -c < /tmp/qa123-xcrun.err | tr -d ' ')"
+          cat /tmp/qa123-xcrun.err || true
+          echo "XCODE_SELECT=$(xcode-select -p)"
+          echo "DEFAULT_XCODE_VER=$(xcodebuild -version | tr '\n' ' ')"
+          echo "XCODE265_REALPATH=$(python3 -c 'import os; print(os.path.realpath("/Applications/Xcode_26.5.app"))')"
+          echo "IOS_RUNTIMES_COUNT=$(xcrun simctl list runtimes -j | jq '[.runtimes[] | select(.isAvailable == true and (.identifier | contains("iOS")))] | length')"
+          echo "HEAVY_123_AUDIT_OK=YES"
+
+  swift-release-and-parallel-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run SwiftPM release build parallel tests and step summary
+        run: |
+          set -eu
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_RELEASE_MS=$((E1 - S1))"
+
+          S2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --parallel
+          E2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_PARALLEL_TEST_MS=$((E2 - S2))"
+
+          {
+            echo "## heavy-123 swift release and parallel test"
+            echo "- release build: $((E1 - S1)) ms"
+            echo "- parallel test: $((E2 - S2)) ms"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_123_SWIFT_OK=YES"
