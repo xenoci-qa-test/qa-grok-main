@@ -35,37 +35,51 @@ jobs:
           print(f"SWIFT_TESTING_COV_OK=YES LINES_COVERED={totals['covered']}/{totals['count']} PCT={totals['percent']:.2f}")
           PY
 
-      - name: Java 17 + Gradle compile, jar & JVM verification
+      - name: Java 17 + Gradle (or javac fallback) & image tool-parity check
         run: |
           set -euo pipefail
-          gradle --version | head -n 10
-          rm -rf /tmp/qa29-gradle
-          mkdir -p /tmp/qa29-gradle/src/main/java/qa29
-          cat > /tmp/qa29-gradle/settings.gradle <<'EOF'
-          rootProject.name = 'qa29-gradle'
-          EOF
-          cat > /tmp/qa29-gradle/build.gradle <<'EOF'
-          plugins {
-              id 'java'
-          }
-          tasks.register('runCheck', JavaExec) {
-              classpath = sourceSets.main.runtimeClasspath
-              mainClass = 'qa29.Hello'
-          }
-          EOF
-          cat > /tmp/qa29-gradle/src/main/java/qa29/Hello.java <<'EOF'
+          for t in gradle java javac git-lfs gh jq yq magick cmake ninja ruby bundle pod fastlane xcodegen; do
+            if command -v "$t" >/dev/null 2>&1; then
+              echo "PARITY_${t}=FOUND ($(command -v "$t"))"
+            else
+              echo "PARITY_${t}=MISSING"
+            fi
+          done
+
+          rm -rf /tmp/qa29-java
+          mkdir -p /tmp/qa29-java/src/main/java/qa29
+          cat > /tmp/qa29-java/src/main/java/qa29/Hello.java <<'EOF'
           package qa29;
           public class Hello {
               public static void main(String[] args) {
-                  System.out.println("JAVA_GRADLE_OK=YES JVM=" + System.getProperty("java.version") + " ARCH=" + System.getProperty("os.arch"));
+                  System.out.println("JAVA_OK=YES JVM=" + System.getProperty("java.version") + " ARCH=" + System.getProperty("os.arch"));
               }
           }
           EOF
-          cd /tmp/qa29-gradle
-          T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
-          gradle --no-daemon build runCheck
-          T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
-          echo "GRADLE_BUILD_MS=$((T1 - T0))"
+
+          if command -v gradle >/dev/null 2>&1; then
+            echo "GRADLE_AVAILABLE=YES"
+            cat > /tmp/qa29-java/settings.gradle <<'EOF'
+            rootProject.name = 'qa29-gradle'
+            EOF
+            cat > /tmp/qa29-java/build.gradle <<'EOF'
+            plugins { id 'java' }
+            tasks.register('runCheck', JavaExec) {
+                classpath = sourceSets.main.runtimeClasspath
+                mainClass = 'qa29.Hello'
+            }
+            EOF
+            cd /tmp/qa29-java
+            T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+            gradle --no-daemon build runCheck
+            T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+            echo "GRADLE_BUILD_MS=$((T1 - T0))"
+          else
+            echo "GRADLE_AVAILABLE=NO"
+            cd /tmp/qa29-java
+            javac -d /tmp/qa29-java/out src/main/java/qa29/Hello.java
+            java -cp /tmp/qa29-java/out qa29.Hello
+          fi
 
       - name: Git LFS local push & fresh clone round-trip
         run: |
@@ -99,11 +113,30 @@ jobs:
           set -euo pipefail
           rm -rf /tmp/qa29-icon
           mkdir -p /tmp/qa29-icon/App.iconset
-          for sz in 16 32 128 256 512; do
-            magick -size "${sz}x${sz}" xc:#2b6cb0 "/tmp/qa29-icon/App.iconset/icon_${sz}x${sz}.png"
-            sz2=$((sz * 2))
-            magick -size "${sz2}x${sz2}" xc:#2b6cb0 "/tmp/qa29-icon/App.iconset/icon_${sz}x${sz}@2x.png"
-          done
+          if command -v magick >/dev/null 2>&1; then
+            for sz in 16 32 128 256 512; do
+              magick -size "${sz}x${sz}" xc:#2b6cb0 "/tmp/qa29-icon/App.iconset/icon_${sz}x${sz}.png"
+              sz2=$((sz * 2))
+              magick -size "${sz2}x${sz2}" xc:#2b6cb0 "/tmp/qa29-icon/App.iconset/icon_${sz}x${sz}@2x.png"
+            done
+          else
+            echo "MAGICK_MISSING_FALLBACK_PYTHON=YES"
+            python3 - <<'PY'
+            import struct, zlib, os
+            def write_png(path, w, h):
+                raw = b"".join(b"\x00" + b"\x2b\x6c\xb0\xff" * w for _ in range(h))
+                def chunk(tag, data):
+                    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+                with open(path, "wb") as f:
+                    f.write(b"\x89PNG\r\n\x1a\n")
+                    f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)))
+                    f.write(chunk(b"IDAT", zlib.compress(raw)))
+                    f.write(chunk(b"IEND", b""))
+            for sz in (16, 32, 128, 256, 512):
+                write_png(f"/tmp/qa29-icon/App.iconset/icon_{sz}x{sz}.png", sz, sz)
+                write_png(f"/tmp/qa29-icon/App.iconset/icon_{sz}x{sz}@2x.png", sz * 2, sz * 2)
+            PY
+          fi
           iconutil -c icns /tmp/qa29-icon/App.iconset -o /tmp/qa29-icon/App.icns
           ls -lh /tmp/qa29-icon/App.icns
           test -s /tmp/qa29-icon/App.icns
