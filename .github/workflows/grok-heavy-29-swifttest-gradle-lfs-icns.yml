@@ -11,7 +11,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Swift Testing (@Test) + SwiftPM code coverage (llvm-cov)
+      - name: Swift Testing (@Test) + SwiftPM code coverage JSON
         run: |
           set -euo pipefail
           swift --version
@@ -24,13 +24,16 @@ jobs:
           T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
           echo "SWIFTTEST_COV_MS=$((T1 - T0))"
 
-          BIN_PATH="$(swift build --show-bin-path)"
-          PROFDATA="${BIN_PATH}/codecov/default.profdata"
-          TEST_BIN="$(find "${BIN_PATH}" -name 'QA29LibPackageTests.xctest' -type d | head -n 1)/Contents/MacOS/QA29LibPackageTests"
-          test -f "${PROFDATA}"
-          test -f "${TEST_BIN}"
-          xcrun llvm-cov report "${TEST_BIN}" -instr-profile="${PROFDATA}" | tail -n 5
-          echo "SWIFT_TESTING_LLVM_COV_OK=YES"
+          COV_JSON="$(swift test --show-codecov-path)"
+          echo "COV_JSON=${COV_JSON}"
+          test -s "${COV_JSON}"
+          python3 - "${COV_JSON}" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              d = json.load(f)
+          totals = d["data"][0]["totals"]["lines"]
+          print(f"SWIFT_TESTING_COV_OK=YES LINES_COVERED={totals['covered']}/{totals['count']} PCT={totals['percent']:.2f}")
+          PY
 
       - name: Java 17 + Gradle compile, jar & JVM verification
         run: |
