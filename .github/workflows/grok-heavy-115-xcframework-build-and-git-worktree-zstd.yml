@@ -1,0 +1,94 @@
+name: grok-heavy-115-xcframework-build-and-git-worktree-zstd
+
+on:
+  workflow_dispatch:
+
+jobs:
+  xcframework-two-slices:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Build macOS and iOS Simulator static libs and package XCFramework
+        run: |
+          set -eu
+          rm -rf /tmp/qa115-xcf
+          mkdir -p /tmp/qa115-xcf/include /tmp/qa115-xcf/macos /tmp/qa115-xcf/iossim /tmp/qa115-xcf/out
+
+          printf 'int qa115_add(int a, int b);\n' > /tmp/qa115-xcf/include/qa115.h
+          printf '#include "qa115.h"\nint qa115_add(int a, int b) { return a + b; }\n' > /tmp/qa115-xcf/qa115.c
+
+          MAC_SDK=$(xcrun --sdk macosx --show-sdk-path)
+          SIM_SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          echo "MAC_SDK=$MAC_SDK"
+          echo "SIM_SDK=$SIM_SDK"
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          clang -c -arch arm64 -isysroot "$MAC_SDK" -mmacosx-version-min=14.0 -I/tmp/qa115-xcf/include /tmp/qa115-xcf/qa115.c -o /tmp/qa115-xcf/macos/qa115.o
+          libtool -static -o /tmp/qa115-xcf/macos/libqa115.a /tmp/qa115-xcf/macos/qa115.o
+
+          clang -c -arch arm64 -isysroot "$SIM_SDK" -mios-simulator-version-min=17.0 -I/tmp/qa115-xcf/include /tmp/qa115-xcf/qa115.c -o /tmp/qa115-xcf/iossim/qa115.o
+          libtool -static -o /tmp/qa115-xcf/iossim/libqa115.a /tmp/qa115-xcf/iossim/qa115.o
+
+          xcodebuild -create-xcframework \
+            -library /tmp/qa115-xcf/macos/libqa115.a -headers /tmp/qa115-xcf/include \
+            -library /tmp/qa115-xcf/iossim/libqa115.a -headers /tmp/qa115-xcf/include \
+            -output /tmp/qa115-xcf/out/QA115.xcframework
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "XCF_BUILD_MS=$((E1 - S1))"
+
+          plutil -convert json -o /tmp/qa115-xcf/info.json /tmp/qa115-xcf/out/QA115.xcframework/Info.plist
+          echo "XCF_SLICES=$(jq -r '.AvailableLibraries | length' /tmp/qa115-xcf/info.json)"
+          lipo -info /tmp/qa115-xcf/out/QA115.xcframework/macos-arm64/libqa115.a
+          lipo -info /tmp/qa115-xcf/out/QA115.xcframework/ios-arm64-simulator/libqa115.a
+          ditto -c -k --sequesterRsrc --keepParent /tmp/qa115-xcf/out/QA115.xcframework /tmp/qa115-xcf/out/QA115.xcframework.zip
+          echo "XCF_ZIP_BYTES=$(wc -c < /tmp/qa115-xcf/out/QA115.xcframework.zip | tr -d ' ')"
+          echo "HEAVY_115_XCF_OK=YES"
+
+      - name: Upload XCFramework archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-115-xcframework
+          path: /tmp/qa115-xcf/out/QA115.xcframework.zip
+          retention-days: 1
+
+  git-worktree-zstd-and-summary:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test git worktree on workspace disk and zstd round-trip
+        run: |
+          set -eu
+          WT_DIR="${GITHUB_WORKSPACE}/.qa115-wt"
+          rm -rf "$WT_DIR"
+          git worktree add --detach "$WT_DIR" HEAD
+          test -f "$WT_DIR/Package.swift"
+          echo "WORKTREE_HEAD=$(git -C "$WT_DIR" rev-parse --short HEAD)"
+          git worktree remove --force "$WT_DIR"
+          echo "WORKTREE_OK=YES"
+
+          SRC_FILE="${GITHUB_WORKSPACE}/.qa115-64m.bin"
+          ZST_FILE="${GITHUB_WORKSPACE}/.qa115-64m.bin.zst"
+          OUT_FILE="/tmp/qa115-64m-out.bin"
+          rm -f "$SRC_FILE" "$ZST_FILE" "$OUT_FILE"
+          dd if=/dev/urandom of="$SRC_FILE" bs=1m count=64 status=none
+          ORIG_SHA=$(shasum -a 256 "$SRC_FILE" | awk '{print $1}')
+
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          zstd -3 -T0 -f "$SRC_FILE" -o "$ZST_FILE"
+          zstd -d -f "$ZST_FILE" -o "$OUT_FILE"
+          E1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          OUT_SHA=$(shasum -a 256 "$OUT_FILE" | awk '{print $1}')
+          echo "ZSTD_64M_MS=$((E1 - S1))"
+          echo "ZSTD_SHA_MATCH=$([ "$ORIG_SHA" = "$OUT_SHA" ] && echo YES || echo NO)"
+          test "$ORIG_SHA" = "$OUT_SHA"
+          rm -f "$SRC_FILE" "$ZST_FILE" "$OUT_FILE"
+
+          {
+            echo "## heavy-115 summary"
+            echo "- git worktree on sticky disk: OK"
+            echo "- zstd 64MiB SHA-256 round-trip: OK ($((E1 - S1)) ms)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_115_WT_ZSTD_OK=YES"
