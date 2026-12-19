@@ -1,0 +1,92 @@
+name: grok-heavy-48-toolcache-setup-browsers
+
+on:
+  workflow_dispatch:
+
+jobs:
+  toolcache-setup-browsers:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect RUNNER_TOOL_CACHE and installed browsers/WebDrivers
+        run: |
+          set -euo pipefail
+          echo "RUNNER_TOOL_CACHE=${RUNNER_TOOL_CACHE:-unset}"
+          if [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -d "$RUNNER_TOOL_CACHE" ]; then
+            find "$RUNNER_TOOL_CACHE" -maxdepth 3 -mindepth 1 2>/dev/null | sort | head -n 80 || true
+          else
+            echo "TOOL_CACHE_DIR=MISSING_OR_EMPTY"
+          fi
+
+          echo "=== Browsers & WebDrivers ==="
+          for app in "/Applications/Safari.app" "/Applications/Google Chrome.app" "/Applications/Chromium.app" "/Applications/Firefox.app" "/Applications/Microsoft Edge.app"; do
+            if [ -d "$app" ]; then
+              echo "BROWSER_FOUND=$app"
+            else
+              echo "BROWSER_MISSING=$app"
+            fi
+          done
+          for bin in safaridriver chromedriver geckodriver playwright; do
+            if command -v "$bin" >/dev/null 2>&1; then
+              echo "DRIVER_FOUND=$bin:$(command -v "$bin")"
+            else
+              echo "DRIVER_MISSING=$bin"
+            fi
+          done
+
+      - name: Setup Node 22 via actions/setup-node@v4
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3.12 via actions/setup-python@v5
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify Node 22 ESM test, Python 3.12 venv unittest, and rsync+zstd symlink preservation
+        run: |
+          set -euo pipefail
+          echo "NODE_VER=$(node -v)"
+          echo "NODE_PATH=$(command -v node)"
+          echo "PYTHON_VER=$(python3 --version)"
+          echo "PYTHON_PATH=$(command -v python3)"
+
+          rm -rf /tmp/qa48
+          mkdir -p /tmp/qa48/node /tmp/qa48/py /tmp/qa48/src/sub
+
+          cat <<'EOF' > /tmp/qa48/node/math.test.mjs
+          import test from 'node:test';
+          import assert from 'node:assert/strict';
+          test('esm arithmetic', () => {
+            assert.equal(21 * 2, 42);
+          });
+          EOF
+          node --test /tmp/qa48/node/math.test.mjs
+          echo "NODE_ESM_TEST_OK=YES"
+
+          python3 -m venv /tmp/qa48/py/venv
+          cat <<'EOF' > /tmp/qa48/py/test_basic.py
+          import sqlite3, unittest
+          class BasicTest(unittest.TestCase):
+              def test_sqlite(self):
+                  con = sqlite3.connect(":memory:")
+                  self.assertEqual(con.execute("SELECT 6*7").fetchone()[0], 42)
+          if __name__ == "__main__":
+              unittest.main()
+          EOF
+          /tmp/qa48/py/venv/bin/python -m unittest /tmp/qa48/py/test_basic.py
+          echo "PYTHON_VENV_TEST_OK=YES"
+
+          printf '#!/bin/sh\necho ok48\n' > /tmp/qa48/src/run.sh
+          chmod 755 /tmp/qa48/src/run.sh
+          ln -s ../run.sh /tmp/qa48/src/sub/link.sh
+          rsync -a /tmp/qa48/src/ /tmp/qa48/dst/
+          test -L /tmp/qa48/dst/sub/link.sh
+          test -x /tmp/qa48/dst/run.sh
+          tar -C /tmp/qa48/dst -cf - . | zstd -q -o /tmp/qa48/pack.tar.zst
+          mkdir -p /tmp/qa48/unpacked
+          zstd -dc /tmp/qa48/pack.tar.zst | tar -C /tmp/qa48/unpacked -xf -
+          test -L /tmp/qa48/unpacked/sub/link.sh
+          test "$(/tmp/qa48/unpacked/sub/link.sh)" = "ok48"
+          echo "RSYNC_ZSTD_SYMLINK_OK=YES"
