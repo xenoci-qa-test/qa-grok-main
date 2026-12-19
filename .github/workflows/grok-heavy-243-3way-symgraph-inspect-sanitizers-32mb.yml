@@ -1,0 +1,120 @@
+name: grok-heavy-243-3way-symgraph-inspect-sanitizers-32mb
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-symgraph-inspect-and-cov:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect symbol graph output and run parallel coverage tests
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          swift package dump-symbol-graph
+          T1="$(date +%s)"
+          printf 'SYMGRAPH_SEC=%s\n' "$((T1 - T0))"
+          ls -ld .build
+          ls -la .build/out/symbolgraph || true
+          SG_COUNT="$(find -L .build -name '*.symbols.json' | wc -l | tr -d ' ')"
+          printf 'SYMGRAPH_FILES=%s\n' "$SG_COUNT"
+          test "$SG_COUNT" -ge 1
+          FIRST_SG="$(find -L .build -name '*.symbols.json' | sort | awk 'NR==1{print}')"
+          printf 'FIRST_SG_PATH=%s\n' "$FIRST_SG"
+          SYM_COUNT="$(jq '.symbols | length' "$FIRST_SG")"
+          printf 'FIRST_SG_SYMBOLS=%s\n' "$SYM_COUNT"
+          T2="$(date +%s)"
+          swift test --parallel --enable-code-coverage
+          T3="$(date +%s)"
+          printf 'COV_TEST_SEC=%s\n' "$((T3 - T2))"
+          COV_PATH="$(swift test --show-codecov-path)"
+          test -f "$COV_PATH"
+          COV_PCT="$(jq -r '.data[0].totals.lines.percent' "$COV_PATH")"
+          printf 'COV_LINE_PCT=%s\n' "$COV_PCT"
+          printf 'SYMGRAPH_COV_OK=YES\n'
+
+  swift-asan-ubsan-and-cmake-ninja:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Swift ASan, UBSan, and CMake Ninja CTest
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          swift test --sanitize=address
+          T1="$(date +%s)"
+          printf 'ASAN_TEST_SEC=%s\n' "$((T1 - T0))"
+          T2="$(date +%s)"
+          swift test --sanitize=undefined
+          T3="$(date +%s)"
+          printf 'UBSAN_TEST_SEC=%s\n' "$((T3 - T2))"
+          W="/tmp/h243-cmake"
+          rm -rf "$W"
+          mkdir -p "$W"
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(h243 C)' 'enable_testing()' 'add_executable(h243_bin main.c)' 'add_test(NAME h243_run COMMAND h243_bin)' > "$W/CMakeLists.txt"
+          printf '%s\n' '#include <stdio.h>' 'int main(void) { printf("H243_CMAKE_OK\\n"); return 0; }' > "$W/main.c"
+          T4="$(date +%s)"
+          cmake -S "$W" -B "$W/build" -G Ninja
+          cmake --build "$W/build"
+          ctest --test-dir "$W/build" --output-on-failure
+          T5="$(date +%s)"
+          printf 'CMAKE_NINJA_SEC=%s\n' "$((T5 - T4))"
+          printf 'SANITIZERS_CMAKE_OK=YES\n'
+
+  artifact-32mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+      bytes: ${{ steps.gen.outputs.bytes }}
+    steps:
+      - name: Generate 32MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h243-art
+          dd if=/dev/urandom of=/tmp/h243-art/payload-32mb.bin bs=1048576 count=32 status=none
+          BYTES="$(stat -f%z /tmp/h243-art/payload-32mb.bin)"
+          SHA="$(shasum -a 256 /tmp/h243-art/payload-32mb.bin | awk '{print $1}')"
+          printf 'UP_BYTES=%s\n' "$BYTES"
+          printf 'UP_SHA=%s\n' "$SHA"
+          printf 'bytes=%s\n' "$BYTES" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 32MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h243-payload-32mb
+          path: /tmp/h243-art/payload-32mb.bin
+          retention-days: 1
+
+  artifact-32mb-verify:
+    needs: artifact-32mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 32MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h243-payload-32mb
+          path: /tmp/h243-dl
+
+      - name: Verify 32MiB payload SHA256
+        run: |
+          set -euo pipefail
+          EXP_BYTES="${{ needs.artifact-32mb-upload.outputs.bytes }}"
+          EXP_SHA="${{ needs.artifact-32mb-upload.outputs.sha }}"
+          DL_BYTES="$(stat -f%z /tmp/h243-dl/payload-32mb.bin)"
+          DL_SHA="$(shasum -a 256 /tmp/h243-dl/payload-32mb.bin | awk '{print $1}')"
+          printf 'DL_BYTES=%s\n' "$DL_BYTES"
+          printf 'DL_SHA=%s\n' "$DL_SHA"
+          test "$DL_BYTES" = "$EXP_BYTES"
+          test "$DL_SHA" = "$EXP_SHA"
+          printf 'HEAVY_243_32MB_OK=YES\n'
