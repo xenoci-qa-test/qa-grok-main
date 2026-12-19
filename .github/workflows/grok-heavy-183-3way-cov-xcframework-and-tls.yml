@@ -1,0 +1,95 @@
+name: grok-heavy-183-3way-cov-xcframework-and-tls
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-coverage-and-deps:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run coverage test and audit package metadata with jq
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --enable-code-coverage
+          T1=$(date +%s)
+          printf '%s\n' "COV_TEST_SEC=$((T1 - T0))"
+          BIN_PATH=$(swift build --show-bin-path)
+          COV_JSON="$BIN_PATH/codecov/QACore.json"
+          test -f "$COV_JSON"
+          COV_LINE=$(jq -r '.data[0].totals.lines | "COV_COUNT=\(.count) COV_COVERED=\(.covered) COV_PCT=\(.percent | floor)"' "$COV_JSON")
+          printf '%s\n' "$COV_LINE"
+          PKG_NAME=$(swift package dump-package | jq -r '.name')
+          DEPS_NAME=$(swift package show-dependencies --format json | jq -r '.name')
+          printf '%s\n' "PKG_NAME=$PKG_NAME DEPS_NAME=$DEPS_NAME"
+          test "$PKG_NAME" = "QACore"
+          test "$DEPS_NAME" = "QACore"
+          printf '%s\n' "HEAVY_183_COV_OK=YES"
+
+  macos-universal-xcframework-roundtrip:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Build universal static lib create xcframework and link test
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h183_inc /tmp/h183_lib /tmp/QA183.xcframework /tmp/h183_use
+          mkdir -p /tmp/h183_inc /tmp/h183_lib
+          printf '%s\n' 'int qa183_add(int a, int b);' > /tmp/h183_inc/qa183.h
+          printf '%s\n' '#include "qa183.h"' 'int qa183_add(int a, int b){return a+b;}' > /tmp/h183_lib/qa183.c
+          T0=$(date +%s)
+          clang -arch arm64 -O2 -I/tmp/h183_inc -c /tmp/h183_lib/qa183.c -o /tmp/h183_lib/qa183_arm64.o
+          clang -arch x86_64 -O2 -I/tmp/h183_inc -c /tmp/h183_lib/qa183.c -o /tmp/h183_lib/qa183_x86.o
+          ar rcs /tmp/h183_lib/libqa183_arm64.a /tmp/h183_lib/qa183_arm64.o
+          ar rcs /tmp/h183_lib/libqa183_x86.a /tmp/h183_lib/qa183_x86.o
+          lipo -create /tmp/h183_lib/libqa183_arm64.a /tmp/h183_lib/libqa183_x86.a -output /tmp/h183_lib/libqa183.a
+          xcodebuild -create-xcframework \
+            -library /tmp/h183_lib/libqa183.a \
+            -headers /tmp/h183_inc \
+            -output /tmp/QA183.xcframework
+          T1=$(date +%s)
+          printf '%s\n' "XCFW_BUILD_SEC=$((T1 - T0))"
+          plutil -lint /tmp/QA183.xcframework/Info.plist
+          LIB_PATH=$(find /tmp/QA183.xcframework -name 'libqa183.a' -type f | awk 'NR==1{print}')
+          test -n "$LIB_PATH"
+          ARCHS=$(lipo -archs "$LIB_PATH")
+          printf '%s\n' "XCFW_ARCHS=$ARCHS"
+          printf '%s\n' '#include <stdio.h>' '#include "qa183.h"' 'int main(void){printf("%d\n",qa183_add(19,23));return 0;}' > /tmp/h183_lib/main.c
+          clang -I/tmp/h183_inc /tmp/h183_lib/main.c "$LIB_PATH" -o /tmp/h183_use
+          XCFW_SUM=$(/tmp/h183_use)
+          printf '%s\n' "XCFW_SUM=$XCFW_SUM"
+          test "$XCFW_SUM" = "42"
+          printf '%s\n' "HEAVY_183_XCFW_OK=YES"
+
+      - name: Upload xcframework artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h183-xcframework
+          path: /tmp/QA183.xcframework
+
+  network-tls-and-swift-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check outbound HTTPS TLS endpoints and run swift test
+        run: |
+          set -euo pipefail
+          GH_CODE=$(curl -sS -o /dev/null -w '%{http_code}' https://api.github.com/zen)
+          SW_CODE=$(curl -sS -L -o /dev/null -w '%{http_code}' https://www.swift.org/)
+          OPENSSL_VER=$(openssl version)
+          printf '%s\n' "GH_HTTP=$GH_CODE SWIFT_HTTP=$SW_CODE"
+          printf '%s\n' "OPENSSL_VER=$OPENSSL_VER"
+          test "$GH_CODE" = "200"
+          test "$SW_CODE" = "200"
+          T0=$(date +%s)
+          swift test
+          T1=$(date +%s)
+          printf '%s\n' "NET_SWIFT_TEST_SEC=$((T1 - T0))"
+          printf '%s\n' "HEAVY_183_NET_OK=YES"
