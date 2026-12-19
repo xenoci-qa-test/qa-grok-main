@@ -1,0 +1,91 @@
+name: grok-heavy-207-3way-swift-asan-xcf-and-32mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-asan-and-parallel-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run SwiftPM ASan and parallel tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize address
+          T1=$(date +%s)
+          ASAN_TEST_SEC=$((T1 - T0))
+          T2=$(date +%s)
+          swift test --parallel
+          T3=$(date +%s)
+          PAR_TEST_SEC=$((T3 - T2))
+          printf '%s\n' "ASAN_TEST_SEC=${ASAN_TEST_SEC}" "PAR_TEST_SEC=${PAR_TEST_SEC}" "HEAVY_207_ASAN_OK=YES"
+
+  swift-pkg-and-xcframework:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dump package deps and create XCFramework
+        run: |
+          set -euo pipefail
+          PKG_NAME=$(swift package show-dependencies --format json | jq -r '.name')
+          T0=$(date +%s)
+          rm -rf /tmp/h207_xcf
+          mkdir -p /tmp/h207_xcf/include /tmp/h207_xcf/build
+          printf '%s\n' 'int h207_add(int a, int b);' > /tmp/h207_xcf/include/h207.h
+          printf '%s\n' '#include "h207.h"' 'int h207_add(int a, int b) { return a + b; }' > /tmp/h207_xcf/h207.c
+          clang -c -arch arm64 -I/tmp/h207_xcf/include /tmp/h207_xcf/h207.c -o /tmp/h207_xcf/build/h207.o
+          libtool -static -o /tmp/h207_xcf/build/libh207.a /tmp/h207_xcf/build/h207.o
+          xcodebuild -create-xcframework -library /tmp/h207_xcf/build/libh207.a -headers /tmp/h207_xcf/include -output /tmp/h207_xcf/H207.xcframework
+          test -f /tmp/h207_xcf/H207.xcframework/Info.plist
+          T1=$(date +%s)
+          XCF_SEC=$((T1 - T0))
+          printf '%s\n' "PKG_NAME=${PKG_NAME}" "XCF_SEC=${XCF_SEC}" "HEAVY_207_XCF_OK=YES"
+
+  artifact-32mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+    steps:
+      - name: Generate 32MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h207_art
+          mkdir -p /tmp/h207_art
+          dd if=/dev/urandom of=/tmp/h207_art/payload.bin bs=1048576 count=32 status=none
+          UP_BYTES=$(stat -f%z /tmp/h207_art/payload.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h207_art/payload.bin | awk '{print $1}')
+          printf '%s\n' "sha=${UP_SHA}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "UP_BYTES=${UP_BYTES}" "UP_SHA=${UP_SHA}"
+      - name: Upload 32MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h207-payload-32mb
+          path: /tmp/h207_art/payload.bin
+          retention-days: 1
+
+  artifact-32mb-verify:
+    needs: artifact-32mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download 32MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h207-payload-32mb
+          path: /tmp/h207_dl
+      - name: Verify 32MiB SHA256
+        env:
+          EXPECTED_SHA: ${{ needs.artifact-32mb-upload.outputs.sha }}
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h207_dl/payload.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h207_dl/payload.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=${DL_BYTES}" "DL_SHA=${DL_SHA}" "EXPECTED_SHA=${EXPECTED_SHA}"
+          test "${DL_BYTES}" -eq 33554432
+          test "${DL_SHA}" = "${EXPECTED_SHA}"
+          printf '%s\n' "HEAVY_207_ART32_OK=YES"
