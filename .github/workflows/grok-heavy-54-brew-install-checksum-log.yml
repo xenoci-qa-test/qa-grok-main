@@ -1,0 +1,41 @@
+name: grok-heavy-54-brew-install-checksum-log
+
+on:
+  workflow_dispatch:
+
+jobs:
+  brew-install-checksum-log:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check Homebrew env/permissions and install real bottle (hyperfine)
+        run: |
+          set -euo pipefail
+          env | grep -E '^HOMEBREW_' || echo "HOMEBREW_ENV=NONE"
+          ls -ld /opt/homebrew /opt/homebrew/Cellar
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install hyperfine
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "BREW_INSTALL_HYPERFINE_MS=$((T1 - T0))"
+          echo "HYPERFINE_VER=$(hyperfine --version)"
+          hyperfine --warmup 1 --runs 3 'true' | tail -n 5
+          echo "BREW_INSTALL_OK=YES"
+
+      - name: Verify SwiftPM compute-checksum and macOS unified log query
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa54
+          mkdir -p /tmp/qa54/dummy.xcframework
+          echo "qa54 payload" > /tmp/qa54/dummy.xcframework/Info.plist
+          (cd /tmp/qa54 && zip -rq dummy.xcframework.zip dummy.xcframework)
+          SPM_SUM="$(swift package compute-checksum /tmp/qa54/dummy.xcframework.zip)"
+          SHA_SUM="$(shasum -a 256 /tmp/qa54/dummy.xcframework.zip | awk '{print $1}')"
+          echo "SPM_CHECKSUM=$SPM_SUM"
+          echo "SHA256_SUM=$SHA_SUM"
+          test "$SPM_SUM" = "$SHA_SUM"
+          echo "SPM_CHECKSUM_OK=YES"
+
+          LOG_LINES="$(log show --last 30s --style compact 2>/dev/null | wc -l | tr -d ' ')"
+          echo "UNIFIED_LOG_30S_LINES=$LOG_LINES"
+          test "$LOG_LINES" -ge 1
+          echo "UNIFIED_LOG_OK=YES"
