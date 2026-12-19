@@ -1,0 +1,71 @@
+name: grok-heavy-165-3way-swift-cov-asan-universal
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-coverage-and-llvm-cov:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Swift tests with code coverage and parse JSON
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --enable-code-coverage
+          T1=$(date +%s)
+          echo "SWIFT_COV_TEST_SEC=$((T1 - T0))"
+          COV_PATH=$(swift test --show-codecov-path)
+          echo "COV_PATH=$COV_PATH"
+          test -s "$COV_PATH"
+          printf 'import json, sys\nd = json.load(open(sys.argv[1]))\nt = d["data"][0]["totals"]["lines"]\nprint("COV_LINES_COUNT=%d" % t["count"])\nprint("COV_LINES_COVERED=%d" % t["covered"])\nprint("COV_LINES_PCT=%.2f" % t["percent"])\nassert t["count"] > 0\n' > /tmp/parse_cov_165.py
+          python3 /tmp/parse_cov_165.py "$COV_PATH"
+          echo "HEAVY_165_COV_OK=YES"
+
+  swift-asan-test-and-release:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Swift AddressSanitizer tests and release build
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize=address
+          T1=$(date +%s)
+          echo "SWIFT_ASAN_TEST_SEC=$((T1 - T0))"
+          T2=$(date +%s)
+          swift build -c release
+          T3=$(date +%s)
+          echo "SWIFT_RELEASE_SEC=$((T3 - T2))"
+          echo "HEAVY_165_ASAN_OK=YES"
+
+  universal-swiftc-lipo-and-otool:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Build universal arm64 and x86_64 Swift CLI and verify
+        run: |
+          set -euo pipefail
+          SDK_PATH=$(xcrun --sdk macosx --show-sdk-path)
+          mkdir -p /tmp/h165_uni
+          printf 'import Foundation\nlet nums = [10, 20, 12]\nprint("UNI_SUM=\\(nums.reduce(0, +))")\n' > /tmp/h165_uni/main.swift
+          T0=$(date +%s)
+          xcrun swiftc -O -sdk "$SDK_PATH" -target arm64-apple-macos15.0 /tmp/h165_uni/main.swift -o /tmp/h165_uni/cli_arm64
+          xcrun swiftc -O -sdk "$SDK_PATH" -target x86_64-apple-macos15.0 /tmp/h165_uni/main.swift -o /tmp/h165_uni/cli_x86_64
+          lipo -create /tmp/h165_uni/cli_arm64 /tmp/h165_uni/cli_x86_64 -output /tmp/h165_uni/cli_universal
+          T1=$(date +%s)
+          echo "UNI_BUILD_SEC=$((T1 - T0))"
+          lipo -info /tmp/h165_uni/cli_universal
+          codesign --force --sign - /tmp/h165_uni/cli_universal
+          codesign --verify --strict /tmp/h165_uni/cli_universal
+          otool -L /tmp/h165_uni/cli_universal
+          OUT=$(/tmp/h165_uni/cli_universal)
+          echo "$OUT"
+          test "$OUT" = "UNI_SUM=42"
+          echo "HEAVY_165_UNI_OK=YES"
