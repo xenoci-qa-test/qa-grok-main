@@ -1,0 +1,100 @@
+name: grok-heavy-21-rust-cmake-xcode-list
+
+on:
+  workflow_dispatch:
+
+jobs:
+  native-build:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect installed Xcodes and rustup targets
+        run: |
+          echo "XCODE_SELECT=$(xcode-select -p)"
+          ls -d /Applications/Xcode*.app 2>/dev/null || echo "NO_XCODE_APPS"
+          if command -v rustup >/dev/null 2>&1; then
+            echo "RUSTUP_OK=$(rustup --version 2>&1 | head -n 1)"
+            rustup target list --installed
+          else
+            echo "RUSTUP_MISSING"
+          fi
+
+      - name: CMake + Ninja C++20 build & ctest
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa21-cpp
+          mkdir -p /tmp/qa21-cpp
+
+          cat << 'EOF' > /tmp/qa21-cpp/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.20)
+          project(QA21Cpp LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          add_library(mathlib STATIC mathlib.cpp)
+          add_executable(math_test main.cpp)
+          target_link_libraries(math_test PRIVATE mathlib)
+          enable_testing()
+          add_test(NAME math_check COMMAND math_test)
+          EOF
+
+          cat << 'EOF' > /tmp/qa21-cpp/mathlib.cpp
+          int fib(int n) { return n <= 1 ? n : fib(n - 1) + fib(n - 2); }
+          EOF
+
+          cat << 'EOF' > /tmp/qa21-cpp/main.cpp
+          #include <iostream>
+          int fib(int n);
+          int main() {
+              int v = fib(10);
+              std::cout << "CPP_FIB10=" << v << std::endl;
+              return v == 55 ? 0 : 1;
+          }
+          EOF
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cmake -S /tmp/qa21-cpp -B /tmp/qa21-cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/qa21-cpp/build
+          ctest --test-dir /tmp/qa21-cpp/build --output-on-failure
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "CMAKE_NINJA_CTEST_MS=$((T1 - T0))"
+
+      - name: Rust cargo test + release build
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa21-rust
+          mkdir -p /tmp/qa21-rust/src
+
+          cat << 'EOF' > /tmp/qa21-rust/Cargo.toml
+          [package]
+          name = "qa21_rust"
+          version = "0.1.0"
+          edition = "2021"
+          EOF
+
+          cat << 'EOF' > /tmp/qa21-rust/src/main.rs
+          fn fib(n: u64) -> u64 {
+              match n { 0 | 1 => n, _ => fib(n - 1) + fib(n - 2) }
+          }
+          fn main() {
+              println!("RUST_FIB20={}", fib(20));
+          }
+          #[cfg(test)]
+          mod tests {
+              use super::*;
+              #[test]
+              fn test_fib() { assert_eq!(fib(20), 6765); }
+          }
+          EOF
+
+          cd /tmp/qa21-rust
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cargo test
+          cargo build --release
+          ./target/release/qa21_rust
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "RUST_TEST_RELEASE_MS=$((T1 - T0))"
+
+      - name: Cleanup
+        if: always()
+        run: rm -rf /tmp/qa21-cpp /tmp/qa21-rust
