@@ -1,0 +1,70 @@
+name: grok-heavy-90-sticky-disk-crossjob-swiftpm-reuse
+
+on:
+  workflow_dispatch:
+
+jobs:
+  job1-write-and-build:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Write sticky markers and build SwiftPM QACore
+        run: |
+          set -euo pipefail
+          echo "J1_PWD_P=$(pwd -P)"
+          echo "J1_MOUNT=$(mount | grep -i xenoci || true)"
+          TOKEN="sticky-90-${GITHUB_RUN_ID}"
+          printf '%s\n' "$TOKEN" > .qa-sticky-ws-90.txt
+          printf '%s\n' "$TOKEN" > "$HOME/.qa-sticky-home-90.txt"
+          echo "J1_WRITTEN_TOKEN=$TOKEN"
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "J1_SWIFT_REL_MS=$((END_MS - START_MS))"
+          echo "J1_BUILD_DIR_KB=$(du -sk .build | awk '{print $1}')"
+          echo "J1_DONE=YES"
+
+  job2-read-and-rebuild:
+    runs-on: xenobox-macos-latest
+    needs: [job1-write-and-build]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Check sticky markers and incremental SwiftPM rebuild
+        run: |
+          set -euo pipefail
+          echo "J2_PWD_P=$(pwd -P)"
+          echo "J2_MOUNT=$(mount | grep -i xenoci || true)"
+          EXP="sticky-90-${GITHUB_RUN_ID}"
+          if [ -f .qa-sticky-ws-90.txt ]; then
+            WS_VAL=$(cat .qa-sticky-ws-90.txt)
+            echo "J2_WS_MARKER=HIT:${WS_VAL}"
+          else
+            echo "J2_WS_MARKER=MISS"
+          fi
+          if [ -f "$HOME/.qa-sticky-home-90.txt" ]; then
+            HOME_VAL=$(cat "$HOME/.qa-sticky-home-90.txt")
+            echo "J2_HOME_MARKER=HIT:${HOME_VAL}"
+          else
+            echo "J2_HOME_MARKER=MISS"
+          fi
+          if [ -d .build ]; then
+            echo "J2_PRE_BUILD_DIR_KB=$(du -sk .build | awk '{print $1}')"
+          else
+            echo "J2_PRE_BUILD_DIR_KB=0"
+          fi
+          START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -c release
+          END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "J2_SWIFT_REL_MS=$((END_MS - START_MS))"
+          rm -f .qa-sticky-ws-90.txt "$HOME/.qa-sticky-home-90.txt"
+          echo "HEAVY_90_ALL_OK=YES"
