@@ -1,0 +1,51 @@
+name: grok-heavy-153-swift-junit-and-cmake-asan
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-wae-junit-xml-parse:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift WAE build and JUnit XML parse
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift build -c release -Xswiftc -warnings-as-errors
+          T1=$(date +%s)
+          echo "SWIFT_WAE_RELEASE_SEC=$((T1 - T0))"
+          rm -rf /tmp/h153_xunit
+          mkdir -p /tmp/h153_xunit
+          T2=$(date +%s)
+          swift test --parallel --num-workers 4 --xunit-output /tmp/h153_xunit/report.xml
+          T3=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T3 - T2))"
+          ls -la /tmp/h153_xunit
+          python3 -c 'import glob, xml.etree.ElementTree as ET; files = sorted(glob.glob("/tmp/h153_xunit/*.xml")); assert files, "no xml"; root = ET.parse(files[0]).getroot(); cases = root.findall(".//testcase"); print("JUNIT_FILE=" + files[0]); print("JUNIT_CASES=" + str(len(cases))); assert len(cases) > 0'
+          swift package dump-package | jq -r '.name + ":" + (.targets | length | tostring)'
+          echo "HEAVY_153_SWIFT_JUNIT_OK=YES"
+
+  cmake-ninja-cpp20-asan-ctest:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test C++20 project with CMake Ninja ASan
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h153_cpp
+          mkdir -p /tmp/h153_cpp/src /tmp/h153_cpp/build
+          printf 'cmake_minimum_required(VERSION 3.20)\nproject(h153_demo LANGUAGES CXX)\nset(CMAKE_CXX_STANDARD 20)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\nenable_testing()\nadd_library(mathlib STATIC src/mathlib.cpp)\ntarget_compile_options(mathlib PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror)\ntarget_link_options(mathlib PUBLIC -fsanitize=address,undefined)\nadd_executable(math_test src/main.cpp)\ntarget_link_libraries(math_test PRIVATE mathlib)\nadd_test(NAME math_unit COMMAND math_test)\n' > /tmp/h153_cpp/CMakeLists.txt
+          printf '#include <cstdint>\nint64_t fib_sum(int n) { int64_t a = 0, b = 1, s = 0; for (int i = 0; i < n; ++i) { s += a; auto t = a + b; a = b; b = t; } return s; }\n' > /tmp/h153_cpp/src/mathlib.cpp
+          printf '#include <cassert>\n#include <cstdint>\n#include <iostream>\nint64_t fib_sum(int n);\nint main() { auto v = fib_sum(20); assert(v == 10945); std::cout << "FIB_SUM_20=" << v << std::endl; return 0; }\n' > /tmp/h153_cpp/src/main.cpp
+          T0=$(date +%s)
+          cmake -S /tmp/h153_cpp -B /tmp/h153_cpp/build -G Ninja
+          cmake --build /tmp/h153_cpp/build
+          T1=$(date +%s)
+          echo "CMAKE_ASAN_BUILD_SEC=$((T1 - T0))"
+          ctest --test-dir /tmp/h153_cpp/build --output-on-failure
+          lipo -info /tmp/h153_cpp/build/math_test
+          otool -L /tmp/h153_cpp/build/math_test | grep -i asan || true
+          echo "HEAVY_153_CMAKE_ASAN_OK=YES"
