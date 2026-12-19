@@ -1,0 +1,61 @@
+name: grok-heavy-94-3way-ios-tools-exec-and-swift-coverage
+
+on:
+  workflow_dispatch:
+
+jobs:
+  tools-exec-and-swift-cov:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [a, b, c]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Execute iOS CI tools and run SwiftPM code coverage
+        run: |
+          set -euo pipefail
+          SLOT="${{ matrix.slot }}"
+          echo "SLOT=$SLOT"
+          echo "PWD_P=$(pwd -P)"
+          run_ver() {
+            local name="$1"
+            shift
+            if command -v "$name" >/dev/null 2>&1; then
+              out=$("$@" 2>&1 | awk 'NR==1') || out="EXEC_ERR"
+              echo "EXEC_${name}=OK | $out"
+            else
+              echo "EXEC_${name}=MISSING"
+            fi
+          }
+          run_ver fastlane fastlane --version
+          run_ver pod pod --version
+          run_ver xcodegen xcodegen --version
+          run_ver swiftlint swiftlint version
+          run_ver xcbeautify xcbeautify --version
+          run_ver carthage carthage version
+          run_ver tuist tuist version
+          run_ver gh gh --version
+          run_ver jq jq --version
+          run_ver yq yq --version
+          SCRATCH="/tmp/qa94-${SLOT}"
+          rm -rf "$SCRATCH"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --parallel --enable-code-coverage --scratch-path "$SCRATCH"
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SWIFT_TEST_COV_MS=$((T1 - T0))"
+          PROFDATA=$(find "$SCRATCH" -name "default.profdata" | awk 'NR==1')
+          TEST_BIN=$(find "$SCRATCH" -path "*.xctest/Contents/MacOS/*" -type f | awk 'NR==1')
+          echo "PROFDATA=$PROFDATA"
+          echo "TEST_BIN=$TEST_BIN"
+          if [ -n "$PROFDATA" ] && [ -n "$TEST_BIN" ]; then
+            xcrun llvm-cov report "$TEST_BIN" -instr-profile="$PROFDATA" | awk 'NR<=15'
+            echo "LLVM_COV_OK=YES"
+          else
+            echo "LLVM_COV_OK=NO"
+            exit 1
+          fi
+          echo "HEAVY_94_SLOT_${SLOT}_OK=YES"
