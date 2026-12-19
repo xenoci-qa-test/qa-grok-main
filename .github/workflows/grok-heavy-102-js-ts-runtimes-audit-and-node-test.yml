@@ -1,0 +1,63 @@
+name: grok-heavy-102-js-ts-runtimes-audit-and-node-test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  js-py-runtimes-and-ts:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [a, b]
+    steps:
+      - name: Audit JS TS and Python runtimes and run Node test and TypeScript compile
+        run: |
+          set -euo pipefail
+          SLOT="${{ matrix.slot }}"
+          echo "SLOT=$SLOT"
+          check_bin() {
+            local name="$1"
+            shift
+            if command -v "$name" >/dev/null 2>&1; then
+              local p
+              p=$(command -v "$name")
+              if out=$("$@" 2>&1 | awk 'NR==1'); then
+                echo "BIN_${name}=OK | $p | $out"
+              else
+                echo "BIN_${name}=BROKEN_SHIM | $p | $out"
+              fi
+            else
+              echo "BIN_${name}=MISSING"
+            fi
+          }
+          check_bin node node -v
+          check_bin npm npm -v
+          check_bin npx npx -v
+          check_bin yarn yarn -v
+          check_bin pnpm pnpm -v
+          check_bin bun bun -v
+          check_bin deno deno --version
+          check_bin corepack corepack --version
+          check_bin uv uv --version
+          check_bin pip3 pip3 --version
+          check_bin poetry poetry --version
+          WORKDIR="/tmp/qa102-${SLOT}"
+          rm -rf "$WORKDIR"
+          mkdir -p "$WORKDIR"
+          printf 'const test = require("node:test");\nconst assert = require("node:assert/strict");\ntest("math", () => { assert.equal(21 * 2, 42); });\n' > "$WORKDIR/basic.test.js"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          node --test "$WORKDIR/basic.test.js"
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "NODE_TEST_MS=$((T1 - T0))"
+          cd "$WORKDIR"
+          npm init -y >/dev/null
+          T2=$(python3 -c 'import time; print(int(time.time()*1000))')
+          npm install --no-audit --no-fund typescript >/dev/null
+          printf 'export function add(a: number, b: number): number { return a + b; }\nconsole.log("TS_RUN_SUM=" + add(19, 23));\n' > "$WORKDIR/index.ts"
+          npx tsc --target ES2022 --module commonjs "$WORKDIR/index.ts"
+          node "$WORKDIR/index.js"
+          T3=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "TS_INSTALL_COMPILE_MS=$((T3 - T2))"
+          echo "HEAVY_102_SLOT_${SLOT}_OK=YES"
