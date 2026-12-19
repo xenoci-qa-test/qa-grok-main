@@ -1,0 +1,109 @@
+name: grok-heavy-36-asan-tsan-ubsan-cli-audit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sanitizers-and-cli:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: C++ ASan, UBSan & TSan (pass + intentional bug detection)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/qa36-san
+          mkdir -p /tmp/qa36-san
+
+          cat <<'EOF' > /tmp/qa36-san/asan_ok.cpp
+          #include <vector>
+          #include <iostream>
+          int main() {
+              std::vector<int> v(100, 7);
+              int s = 0;
+              for (int x : v) s += x;
+              std::cout << "ASAN_CLEAN_SUM=" << s << "\n";
+              return s == 700 ? 0 : 1;
+          }
+          EOF
+
+          cat <<'EOF' > /tmp/qa36-san/asan_bug.cpp
+          #include <cstdlib>
+          int main() {
+              int *p = new int[4];
+              int v = p[8];
+              delete[] p;
+              return v & 1;
+          }
+          EOF
+
+          cat <<'EOF' > /tmp/qa36-san/tsan_bug.cpp
+          #include <thread>
+          int shared_val = 0;
+          int main() {
+              std::thread t1([] { for (int i = 0; i < 100000; ++i) shared_val++; });
+              std::thread t2([] { for (int i = 0; i < 100000; ++i) shared_val++; });
+              t1.join();
+              t2.join();
+              return shared_val == 0 ? 1 : 0;
+          }
+          EOF
+
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined /tmp/qa36-san/asan_ok.cpp -o /tmp/qa36-san/asan_ok
+          /tmp/qa36-san/asan_ok
+
+          clang++ -std=c++17 -O1 -g -fsanitize=address /tmp/qa36-san/asan_bug.cpp -o /tmp/qa36-san/asan_bug
+          set +e
+          /tmp/qa36-san/asan_bug > /tmp/qa36-san/asan_bug.log 2>&1
+          ASAN_RC=$?
+          set -e
+          grep -q "heap-buffer-overflow" /tmp/qa36-san/asan_bug.log
+          echo "CPP_ASAN_DETECT_OK=YES RC=${ASAN_RC}"
+
+          clang++ -std=c++17 -O1 -g -fsanitize=thread /tmp/qa36-san/tsan_bug.cpp -o /tmp/qa36-san/tsan_bug
+          set +e
+          /tmp/qa36-san/tsan_bug > /tmp/qa36-san/tsan_bug.log 2>&1
+          TSAN_RC=$?
+          set -e
+          grep -q "data race" /tmp/qa36-san/tsan_bug.log
+          echo "CPP_TSAN_DETECT_OK=YES RC=${TSAN_RC}"
+
+      - name: SwiftPM swift test with ASan and TSan
+        run: |
+          set -euo pipefail
+          T0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          swift test --sanitize=address
+          T1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "SWIFT_ASAN_TEST_MS=$((T1 - T0)) SWIFT_ASAN_OK=YES"
+
+          T2=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          swift test --sanitize=thread
+          T3=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+          echo "SWIFT_TSAN_TEST_MS=$((T3 - T2)) SWIFT_TSAN_OK=YES"
+
+      - name: Audit macOS CI CLI ecosystem & compression benchmark
+        run: |
+          set -euo pipefail
+          for tool in gh tuist mise asdf rbenv pyenv nvm zstd ffmpeg jq yq aws gpg node-gyp sentry-cli; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "CLI_${tool}=FOUND:$(command -v "$tool")"
+            else
+              echo "CLI_${tool}=MISSING"
+            fi
+          done
+
+          dd if=/dev/zero bs=1m count=64 2>/dev/null | tr '\0' 'A' > /tmp/qa36-data.bin
+          if command -v zstd >/dev/null 2>&1; then
+            TZ0=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+            zstd -T0 -3 -f /tmp/qa36-data.bin -o /tmp/qa36-data.bin.zst
+            zstd -d -f /tmp/qa36-data.bin.zst -o /tmp/qa36-data.out
+            TZ1=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+            cmp -s /tmp/qa36-data.bin /tmp/qa36-data.out
+            echo "ZSTD_64M_ROUNDTRIP_MS=$((TZ1 - TZ0)) ZSTD_OK=YES"
+          else
+            echo "ZSTD_OK=SKIPPED"
+          fi
+          rm -f /tmp/qa36-data.bin /tmp/qa36-data.bin.zst /tmp/qa36-data.out
+          echo "CLI_AUDIT_DONE=YES"
