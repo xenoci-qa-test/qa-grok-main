@@ -1,0 +1,61 @@
+name: grok-heavy-167-3way-swift-cov-tsan-sqlite
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-coverage-jq-verified:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Swift coverage test and verify JSON with jq
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --enable-code-coverage
+          T1=$(date +%s)
+          echo "SWIFT_COV_TEST_SEC=$((T1 - T0))"
+          COV_PATH=$(swift test --show-codecov-path)
+          echo "COV_PATH=$COV_PATH"
+          test -s "$COV_PATH"
+          jq -r '.data[0].totals.lines | "COV_LINES_COUNT=\(.count) COV_LINES_COVERED=\(.covered) COV_LINES_PCT=\(.percent)"' "$COV_PATH"
+          COV_CNT=$(jq -r '.data[0].totals.lines.count' "$COV_PATH")
+          test "$COV_CNT" -gt 0
+          echo "HEAVY_167_COV_OK=YES"
+
+  swift-tsan-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Swift ThreadSanitizer tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --sanitize=thread
+          T1=$(date +%s)
+          echo "SWIFT_TSAN_TEST_SEC=$((T1 - T0))"
+          echo "HEAVY_167_TSAN_OK=YES"
+
+  swift-parallel-and-sqlite-io:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Swift parallel tests and SQLite 50k row IO check
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --parallel --num-workers 4
+          T1=$(date +%s)
+          echo "SWIFT_PAR_TEST_SEC=$((T1 - T0))"
+          T2=$(date +%s)
+          ROWS=$(sqlite3 /tmp/h167.db "CREATE TABLE items(id INTEGER PRIMARY KEY, val TEXT); WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<50000) INSERT INTO items SELECT x, printf('v-%06d', x) FROM cnt; SELECT count(*) FROM items;")
+          T3=$(date +%s)
+          echo "SQLITE_ROWS=$ROWS SQLITE_SEC=$((T3 - T2))"
+          test "$ROWS" = "50000"
+          echo "HEAVY_167_SQLITE_OK=YES"
