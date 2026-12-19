@@ -1,0 +1,86 @@
+name: grok-heavy-197-3way-swift-codecov-staticlib-and-32mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-codecov-json-summary:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run swift test with codecov json summary
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --enable-code-coverage
+          T1=$(date +%s)
+          COV_TEST_SEC=$((T1 - T0))
+          COV_JSON=$(swift test --show-codecov-path)
+          test -f "$COV_JSON"
+          python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); t = d["data"][0]["totals"]["lines"]; print(f"COV_LINES_COVERED={t[\"covered\"]}"); print(f"COV_LINES_TOTAL={t[\"count\"]}"); print(f"COV_PCT={t[\"percent\"]:.2f}")' "$COV_JSON"
+          printf '%s\n' "COV_TEST_SEC=${COV_TEST_SEC}" "HEAVY_197_COV_OK=YES"
+
+  cpp20-staticlib-and-spm-dump:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build C++20 static library and inspect SwiftPM metadata
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          mkdir -p /tmp/h197_cpp
+          printf '%s\n' 'int add_mul(int a, int b) { return (a + b) * 3; }' > /tmp/h197_cpp/mathlib.cpp
+          printf '%s\n' '#include <iostream>' 'int add_mul(int a, int b);' 'int main() { std::cout << add_mul(10, 20) << "\n"; return 0; }' > /tmp/h197_cpp/main.cpp
+          clang++ -std=c++20 -O2 -c /tmp/h197_cpp/mathlib.cpp -o /tmp/h197_cpp/mathlib.o
+          ar rcs /tmp/h197_cpp/libmath197.a /tmp/h197_cpp/mathlib.o
+          clang++ -std=c++20 -O2 /tmp/h197_cpp/main.cpp /tmp/h197_cpp/libmath197.a -o /tmp/h197_cpp/runner
+          CPP_OUT=$(/tmp/h197_cpp/runner)
+          test "$CPP_OUT" = "90"
+          SYM_COUNT=$(nm /tmp/h197_cpp/libmath197.a | grep -c add_mul)
+          PKG_NAME=$(swift package dump-package | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+          DEP_NAME=$(swift package show-dependencies --format json | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')
+          T1=$(date +%s)
+          CPP_SPM_SEC=$((T1 - T0))
+          printf '%s\n' "CPP_OUT=${CPP_OUT}" "SYM_COUNT=${SYM_COUNT}" "PKG_NAME=${PKG_NAME}" "DEP_NAME=${DEP_NAME}" "CPP_SPM_SEC=${CPP_SPM_SEC}" "HEAVY_197_CPP_OK=YES"
+
+  artifact-32mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Generate 32MiB payload and sha256
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h197_art
+          dd if=/dev/urandom of=/tmp/h197_art/payload.bin bs=1048576 count=32 status=none
+          UP_SHA=$(shasum -a 256 /tmp/h197_art/payload.bin | awk '{print $1}')
+          UP_BYTES=$(stat -f%z /tmp/h197_art/payload.bin)
+          printf '%s\n' "$UP_SHA" > /tmp/h197_art/payload.sha256
+          printf '%s\n' "UP_BYTES=${UP_BYTES}" "UP_SHA=${UP_SHA}"
+      - name: Upload 32MiB payload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h197-payload-32mb
+          path: /tmp/h197_art
+          retention-days: 1
+
+  artifact-32mb-verify:
+    needs: artifact-32mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 32MiB payload artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h197-payload-32mb
+          path: /tmp/h197_dl
+      - name: Verify downloaded 32MiB payload sha256
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h197_dl/payload.bin)
+          EXPECTED_SHA=$(cat /tmp/h197_dl/payload.sha256)
+          DL_SHA=$(shasum -a 256 /tmp/h197_dl/payload.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=${DL_BYTES}" "EXPECTED_SHA=${EXPECTED_SHA}" "DL_SHA=${DL_SHA}"
+          test "$DL_SHA" = "$EXPECTED_SHA"
+          printf '%s\n' "HEAVY_197_ART32_OK=YES"
