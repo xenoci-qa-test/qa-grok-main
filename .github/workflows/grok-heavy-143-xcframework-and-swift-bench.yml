@@ -1,0 +1,88 @@
+name: grok-heavy-143-xcframework-and-swift-bench
+
+on:
+  workflow_dispatch:
+
+jobs:
+  multiplatform-xcframework-and-checksum:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build multi-platform XCFramework and verify SwiftPM checksum
+        run: |
+          set -eu
+          rm -rf /tmp/h143_lib
+          mkdir -p /tmp/h143_lib/include
+          printf 'int h143_add(int a, int b);\n' > /tmp/h143_lib/include/h143.h
+          printf '#include "h143.h"\nint h143_add(int a, int b) { return a + b; }\n' > /tmp/h143_lib/h143.c
+
+          MAC_SDK=$(xcrun --sdk macosx --show-sdk-path)
+          SIM_SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+
+          clang -c /tmp/h143_lib/h143.c -I /tmp/h143_lib/include -target arm64-apple-macos14.0 -isysroot "$MAC_SDK" -o /tmp/h143_lib/mac_arm64.o
+          clang -c /tmp/h143_lib/h143.c -I /tmp/h143_lib/include -target x86_64-apple-macos14.0 -isysroot "$MAC_SDK" -o /tmp/h143_lib/mac_x86_64.o
+          ar rcs /tmp/h143_lib/libh143_mac_arm64.a /tmp/h143_lib/mac_arm64.o
+          ar rcs /tmp/h143_lib/libh143_mac_x86_64.a /tmp/h143_lib/mac_x86_64.o
+          lipo -create /tmp/h143_lib/libh143_mac_arm64.a /tmp/h143_lib/libh143_mac_x86_64.a -output /tmp/h143_lib/libh143_mac.a
+
+          clang -c /tmp/h143_lib/h143.c -I /tmp/h143_lib/include -target arm64-apple-ios17.0-simulator -isysroot "$SIM_SDK" -o /tmp/h143_lib/sim_arm64.o
+          ar rcs /tmp/h143_lib/libh143_sim.a /tmp/h143_lib/sim_arm64.o
+
+          X0=$(date +%s)
+          xcodebuild -create-xcframework \
+            -library /tmp/h143_lib/libh143_mac.a -headers /tmp/h143_lib/include \
+            -library /tmp/h143_lib/libh143_sim.a -headers /tmp/h143_lib/include \
+            -output /tmp/h143_lib/H143.xcframework >/tmp/h143_xcfw.log 2>&1
+          X1=$(date +%s)
+          echo "XCFRAMEWORK_CREATE_SEC=$((X1 - X0))"
+
+          plutil -lint /tmp/h143_lib/H143.xcframework/Info.plist
+          P0=$(/usr/libexec/PlistBuddy -c 'Print :AvailableLibraries:0:SupportedPlatform' /tmp/h143_lib/H143.xcframework/Info.plist)
+          P1=$(/usr/libexec/PlistBuddy -c 'Print :AvailableLibraries:1:SupportedPlatform' /tmp/h143_lib/H143.xcframework/Info.plist)
+          echo "XCFRAMEWORK_PLATFORMS=${P0},${P1}"
+
+          ditto -c -k --sequesterRsrc --keepParent /tmp/h143_lib/H143.xcframework /tmp/h143_lib/H143.xcframework.zip
+          SPM_CS=$(swift package compute-checksum /tmp/h143_lib/H143.xcframework.zip)
+          SHA_CS=$(shasum -a 256 /tmp/h143_lib/H143.xcframework.zip | awk '{print $1}')
+          echo "CHECKSUM_MATCH=$([ "$SPM_CS" = "$SHA_CS" ] && echo YES || echo NO)"
+          test "$SPM_CS" = "$SHA_CS"
+
+          echo "heavy-143 XCFramework (${P0},${P1}) checksum verified" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_143_XCFRAMEWORK_OK=YES"
+
+  swift-cold-warm-and-host-audit:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Measure Swift cold vs warm build and audit host paths
+        run: |
+          set -eu
+          echo "OS_VER=$(sw_vers -productVersion) BUILD=$(sw_vers -buildVersion)"
+          echo "HW_NCPU=$(sysctl -n hw.ncpu) HW_MEMSIZE=$(sysctl -n hw.memsize)"
+          echo "WS_LOGICAL=$GITHUB_WORKSPACE"
+          echo "WS_REALPATH=$(cd "$GITHUB_WORKSPACE" && pwd -P)"
+
+          rm -rf .build
+          C0=$(date +%s)
+          swift build >/tmp/h143_cold.log 2>&1
+          C1=$(date +%s)
+          echo "SWIFT_COLD_SEC=$((C1 - C0))"
+
+          W0=$(date +%s)
+          swift build >/tmp/h143_warm.log 2>&1
+          W1=$(date +%s)
+          echo "SWIFT_WARM_SEC=$((W1 - W0))"
+
+          T0=$(date +%s)
+          swift test --parallel --num-workers 4 >/tmp/h143_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_TEST_SEC=$((T1 - T0))"
+
+          echo "heavy-143 cold=$((C1 - C0))s warm=$((W1 - W0))s test=$((T1 - T0))s" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_143_SWIFT_BENCH_OK=YES"
