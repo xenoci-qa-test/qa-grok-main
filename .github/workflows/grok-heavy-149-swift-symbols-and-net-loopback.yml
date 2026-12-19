@@ -1,0 +1,77 @@
+name: grok-heavy-149-swift-symbols-and-net-loopback
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-symbols-and-filtered-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Swift release inspect symbols and run filtered test
+        run: |
+          set -eu
+          echo "SWIFT_VER=$(swift --version 2>/dev/null | awk 'NR==1')"
+          echo "CLANG_VER=$(clang --version 2>/dev/null | awk 'NR==1')"
+
+          B0=$(date +%s)
+          swift build -c release >/tmp/h149_rel.log 2>&1
+          B1=$(date +%s)
+          echo "SWIFT_REL_SEC=$((B1 - B0))"
+
+          BIN_DIR=$(swift build -c release --show-bin-path)
+          OBJ_FILE=$(find "$BIN_DIR" -name '*.o' -type f | head -n 1)
+          test -f "$OBJ_FILE"
+          SYM_COUNT=$(nm -gU "$OBJ_FILE" | wc -l | tr -d ' ')
+          echo "RELEASE_OBJ_EXPORTED_SYMS=$SYM_COUNT"
+          test "$SYM_COUNT" -gt 0
+
+          T0=$(date +%s)
+          swift test --filter QACore >/tmp/h149_filter_test.log 2>&1
+          T1=$(date +%s)
+          echo "SWIFT_FILTER_TEST_SEC=$((T1 - T0))"
+
+          echo "heavy-149 Swift symbols ($SYM_COUNT) and filtered test OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_149_SWIFT_SYMBOLS_OK=YES"
+
+  network-tls13-cdn-and-loopback-server:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify TLS 1.3 DNS registry CDNs and localhost HTTP server
+        run: |
+          set -eu
+          GH_TLS=$(curl -sS --tlsv1.3 -o /dev/null -w '%{http_code}:%{ssl_verify_result}:%{http_version}' https://api.github.com/zen)
+          echo "GH_TLS13=$GH_TLS"
+
+          DNS_IPS=$(dscacheutil -q host -a name github.com | grep -c 'ip_address:' || true)
+          echo "DNS_GITHUB_IPS=$DNS_IPS"
+          test "$DNS_IPS" -ge 1
+
+          POD_CDN=$(curl -sS -o /dev/null -w '%{http_code}' https://cdn.cocoapods.org/CocoaPods-version.yml)
+          BREW_API=$(curl -sS -o /dev/null -w '%{http_code}' https://formulae.brew.sh/api/formula/jq.json)
+          echo "CDN_CODES=cocoapods:${POD_CDN},brew:${BREW_API}"
+          test "$POD_CDN" = "200"
+          test "$BREW_API" = "200"
+
+          mkdir -p /tmp/h149_www
+          printf 'heavy-149-loopback-ok\n' > /tmp/h149_www/ping.txt
+          python3 -m http.server 18149 --bind 127.0.0.1 --directory /tmp/h149_www >/tmp/h149_srv.log 2>&1 &
+          SRV_PID=$!
+          trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
+          sleep 1
+
+          BODY=$(curl -sS http://127.0.0.1:18149/ping.txt)
+          echo "LOOPBACK_BODY=$BODY"
+          test "$BODY" = "heavy-149-loopback-ok"
+
+          kill "$SRV_PID" 2>/dev/null || true
+          wait "$SRV_PID" 2>/dev/null || true
+          echo "heavy-149 TLS1.3 CDNs and loopback server OK" >> "$GITHUB_STEP_SUMMARY"
+          echo "HEAVY_149_NET_LOOPBACK_OK=YES"
