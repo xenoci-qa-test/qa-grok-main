@@ -1,0 +1,93 @@
+name: grok-heavy-217-3way-swift-cov-dylib-and-32mb-art
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swift-cov-and-release-test:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run SwiftPM coverage and release tests
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          swift test --enable-code-coverage
+          T1=$(date +%s)
+          COV_TEST_SEC=$((T1 - T0))
+          COV_JSON=$(swift test --show-codecov-path)
+          COV_PCT=$(jq -r '.data[0].totals.lines.percent | (. * 100 | round) / 100' "${COV_JSON}")
+          T2=$(date +%s)
+          swift test -c release
+          T3=$(date +%s)
+          REL_TEST_SEC=$((T3 - T2))
+          printf '%s\n' "COV_TEST_SEC=${COV_TEST_SEC}" "COV_PCT=${COV_PCT}" "REL_TEST_SEC=${REL_TEST_SEC}" "HEAVY_217_COV_OK=YES"
+
+  clang-dylib-and-nm-check:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Build C++20 dylib link and run
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h217_dylib
+          mkdir -p /tmp/h217_dylib
+          printf '%s\n' 'extern "C" int h217_sum(int n) { int s = 0; for (int i = 1; i <= n; ++i) s += i; return s; }' > /tmp/h217_dylib/lib.cpp
+          printf '%s\n' '#include <iostream>' 'extern "C" int h217_sum(int n);' 'int main() { std::cout << h217_sum(50) << "\n"; return 0; }' > /tmp/h217_dylib/main.cpp
+          T0=$(date +%s)
+          clang++ -std=c++20 -dynamiclib -install_name @rpath/libh217.dylib /tmp/h217_dylib/lib.cpp -o /tmp/h217_dylib/libh217.dylib
+          clang++ -std=c++20 /tmp/h217_dylib/main.cpp -L/tmp/h217_dylib -lh217 -Wl,-rpath,/tmp/h217_dylib -o /tmp/h217_dylib/runner
+          DYLIB_OUT=$(/tmp/h217_dylib/runner)
+          T1=$(date +%s)
+          DYLIB_SEC=$((T1 - T0))
+          test "${DYLIB_OUT}" = "1275"
+          SYM_COUNT=$(nm -gU /tmp/h217_dylib/libh217.dylib | grep -c "h217_sum")
+          otool -L /tmp/h217_dylib/runner | grep -q "libh217.dylib"
+          printf '%s\n' "DYLIB_SEC=${DYLIB_SEC}" "DYLIB_OUT=${DYLIB_OUT}" "SYM_COUNT=${SYM_COUNT}" "HEAVY_217_DYLIB_OK=YES"
+
+  artifact-32mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+    steps:
+      - name: Generate 32MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/h217_art
+          mkdir -p /tmp/h217_art
+          dd if=/dev/urandom of=/tmp/h217_art/payload.bin bs=1048576 count=32 status=none
+          UP_BYTES=$(stat -f%z /tmp/h217_art/payload.bin)
+          UP_SHA=$(shasum -a 256 /tmp/h217_art/payload.bin | awk '{print $1}')
+          printf '%s\n' "sha=${UP_SHA}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "UP_BYTES=${UP_BYTES}" "UP_SHA=${UP_SHA}"
+      - name: Upload 32MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h217-payload-32mb
+          path: /tmp/h217_art/payload.bin
+          retention-days: 1
+
+  artifact-32mb-verify:
+    needs: artifact-32mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download 32MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h217-payload-32mb
+          path: /tmp/h217_dl
+      - name: Verify 32MiB SHA256
+        env:
+          EXPECTED_SHA: ${{ needs.artifact-32mb-upload.outputs.sha }}
+        run: |
+          set -euo pipefail
+          DL_BYTES=$(stat -f%z /tmp/h217_dl/payload.bin)
+          DL_SHA=$(shasum -a 256 /tmp/h217_dl/payload.bin | awk '{print $1}')
+          printf '%s\n' "DL_BYTES=${DL_BYTES}" "DL_SHA=${DL_SHA}" "EXPECTED_SHA=${EXPECTED_SHA}"
+          test "${DL_BYTES}" -eq 33554432
+          test "${DL_SHA}" = "${EXPECTED_SHA}"
+          printf '%s\n' "HEAVY_217_ART32_OK=YES"
