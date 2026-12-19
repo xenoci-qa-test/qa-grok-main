@@ -1,0 +1,36 @@
+name: grok-heavy-14-disk-persist-map
+
+on:
+  workflow_dispatch:
+
+jobs:
+  persist-map:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check and stamp 5 paths under ~/.xenoci-disk
+        run: |
+          set -euo pipefail
+          echo "RUN_ID=${GITHUB_RUN_ID} UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ls -la "$HOME/.xenoci-disk" || true
+          ls -la "$HOME/.xenoci-disk/home" || true
+          ls -la "$HOME/.xenoci-disk/home/Library/Caches" 2>/dev/null | head -n 20 || true
+          df -h "$HOME/.xenoci-disk" || true
+          for label_path in \
+            "ROOT:$HOME/.xenoci-disk/grok14.marker" \
+            "WORKSPACE:$HOME/.xenoci-disk/workspace/grok14.marker" \
+            "HOME_DIR:$HOME/.xenoci-disk/home/grok14.marker" \
+            "DERIVED:$HOME/.xenoci-disk/home/Library/Developer/Xcode/DerivedData/grok14.marker" \
+            "COCOAPODS:$HOME/.xenoci-disk/home/Library/Caches/CocoaPods/grok14.marker"
+          do
+            label="${label_path%%:*}"
+            path="${label_path#*:}"
+            if [ -f "$path" ]; then
+              echo "PERSIST_${label}=HIT ($(cat "$path"))"
+            else
+              echo "PERSIST_${label}=MISS"
+            fi
+            mkdir -p "$(dirname "$path")"
+            echo "run=${GITHUB_RUN_ID} utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$path"
+          done
