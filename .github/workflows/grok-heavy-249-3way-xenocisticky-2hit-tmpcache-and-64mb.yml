@@ -1,0 +1,155 @@
+name: grok-heavy-249-3way-xenocisticky-2hit-tmpcache-and-64mb
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sticky-pass1:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Build pass 1 and write sticky marker
+        run: |
+          set -euo pipefail
+          printf 'PASS1_WS_REAL=%s\n' "$(pwd -P)"
+          T0="$(date +%s)"
+          swift build
+          T1="$(date +%s)"
+          printf 'PASS1_BUILD_SEC=%s\n' "$((T1 - T0))"
+          if [ -L .build ]; then
+            printf 'PASS1_BUILD_LINK=%s\n' "$(readlink .build)"
+          else
+            printf 'PASS1_BUILD_LINK=NOT_A_SYMLINK\n'
+          fi
+          printf 'h249-%s\n' "${GITHUB_RUN_ID}" > .h249-sticky-marker
+          printf 'PASS1_OK=YES\n'
+
+  sticky-pass2:
+    needs: sticky-pass1
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout without clean
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Verify sticky marker hit and run swift test
+        run: |
+          set -euo pipefail
+          printf 'PASS2_WS_REAL=%s\n' "$(pwd -P)"
+          if [ -f .h249-sticky-marker ]; then
+            printf 'STICKY_MARKER_HIT=YES\n'
+            printf 'STICKY_MARKER_VAL=%s\n' "$(cat .h249-sticky-marker)"
+          else
+            printf 'STICKY_MARKER_HIT=NO\n'
+          fi
+          if [ -d .build ]; then
+            printf 'STICKY_BUILD_DIR_HIT=YES\n'
+          else
+            printf 'STICKY_BUILD_DIR_HIT=NO\n'
+          fi
+          T0="$(date +%s)"
+          swift test
+          T1="$(date +%s)"
+          printf 'PASS2_TEST_SEC=%s\n' "$((T1 - T0))"
+          rm -f .h249-sticky-marker
+          printf 'PASS2_OK=YES\n'
+
+  cache-tmp-save:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 8
+    steps:
+      - name: Save cache v4 under tmp path
+        id: csave
+        uses: actions/cache@v4
+        with:
+          path: /tmp/h249-tmpcache
+          key: h249-tmpcache-${{ github.run_id }}
+
+      - name: Populate tmp cache payload
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h249-tmpcache
+          printf 'h249-tmp-%s\n' "${GITHUB_RUN_ID}" > /tmp/h249-tmpcache/token.txt
+          printf 'TMP_SAVE_HIT=%s\n' "${{ steps.csave.outputs.cache-hit }}"
+          printf 'TMP_CACHE_WRITTEN=YES\n'
+
+  cache-tmp-restore:
+    needs: cache-tmp-save
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 8
+    steps:
+      - name: Restore cache v4 under tmp path
+        id: crest
+        uses: actions/cache@v4
+        with:
+          path: /tmp/h249-tmpcache
+          key: h249-tmpcache-${{ github.run_id }}
+
+      - name: Check restored tmp cache payload
+        run: |
+          set -euo pipefail
+          printf 'TMP_RESTORE_HIT=%s\n' "${{ steps.crest.outputs.cache-hit }}"
+          if [ -f /tmp/h249-tmpcache/token.txt ]; then
+            printf 'TMP_RESTORE_FILE=YES\n'
+            printf 'TMP_RESTORE_VAL=%s\n' "$(cat /tmp/h249-tmpcache/token.txt)"
+          else
+            printf 'TMP_RESTORE_FILE=NO\n'
+          fi
+
+  artifact-64mb-upload:
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.gen.outputs.sha }}
+      bytes: ${{ steps.gen.outputs.bytes }}
+    steps:
+      - name: Generate 64MiB payload
+        id: gen
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/h249-art
+          dd if=/dev/urandom of=/tmp/h249-art/payload-64mb.bin bs=1048576 count=64 status=none
+          BYTES="$(stat -f%z /tmp/h249-art/payload-64mb.bin)"
+          SHA="$(shasum -a 256 /tmp/h249-art/payload-64mb.bin | awk '{print $1}')"
+          printf 'UP64_BYTES=%s\n' "$BYTES"
+          printf 'UP64_SHA=%s\n' "$SHA"
+          printf 'bytes=%s\n' "$BYTES" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload 64MiB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: h249-payload-64mb
+          path: /tmp/h249-art/payload-64mb.bin
+          retention-days: 1
+
+  artifact-64mb-verify:
+    needs: artifact-64mb-upload
+    runs-on: xenobox-macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 64MiB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: h249-payload-64mb
+          path: /tmp/h249-dl
+
+      - name: Verify 64MiB payload SHA256
+        run: |
+          set -euo pipefail
+          EXP_BYTES="${{ needs.artifact-64mb-upload.outputs.bytes }}"
+          EXP_SHA="${{ needs.artifact-64mb-upload.outputs.sha }}"
+          DL_BYTES="$(stat -f%z /tmp/h249-dl/payload-64mb.bin)"
+          DL_SHA="$(shasum -a 256 /tmp/h249-dl/payload-64mb.bin | awk '{print $1}')"
+          printf 'DL64_BYTES=%s\n' "$DL_BYTES"
+          printf 'DL64_SHA=%s\n' "$DL_SHA"
+          test "$DL_BYTES" = "$EXP_BYTES"
+          test "$DL_SHA" = "$EXP_SHA"
+          printf 'HEAVY_249_64MB_OK=YES\n'
