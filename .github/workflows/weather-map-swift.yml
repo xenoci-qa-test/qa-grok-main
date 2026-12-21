@@ -1,0 +1,15 @@
+name: WeatherMapSwift CI
+on:
+  push:
+    branches: [main]
+concurrency:
+  group: weather-map-swift-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-and-test:
+    runs-on: xenobox-macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test --package-path WeatherMapSwift
+      - run: swift build --package-path WeatherMapSwift
